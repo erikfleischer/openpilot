@@ -192,16 +192,20 @@ inline const Message *Database::message(uint32_t address) const {
 
 inline std::vector<std::string> Database::enumNames(const Signal &signal) const {
   if (signal.value_descriptions.empty()) return {};
+  // VAL_ codes are raw. DAS_accelMin is 0.04 m/s^2 per bit with SNA at 511,
+  // which is 5.44 m/s^2, not an integer state index.
   int max_index = -1;
   for (const auto &entry : signal.value_descriptions) {
-    const double rounded = std::round(entry.value);
-    if (std::abs(entry.value - rounded) > 1e-6 || rounded < 0.0 || rounded > 512.0) return {};
+    const double physical = entry.value * signal.factor + signal.offset;
+    const double rounded = std::round(physical);
+    if (std::abs(physical - rounded) > 1e-6 || rounded < 0.0 || rounded > 512.0) return {};
     max_index = std::max(max_index, static_cast<int>(rounded));
   }
   if (max_index < 0) return {};
   std::vector<std::string> names(static_cast<size_t>(max_index + 1));
   for (const auto &entry : signal.value_descriptions) {
-    names[static_cast<size_t>(std::llround(entry.value))] = entry.text;
+    const double physical = entry.value * signal.factor + signal.offset;
+    names[static_cast<size_t>(std::llround(physical))] = entry.text;
   }
   return names;
 }
