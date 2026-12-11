@@ -42,16 +42,36 @@ def assert_hvec(fn: str) -> None:
     if 'hevc' not in fn:
       raise NotImplementedError(fn)
 
+_SYNC_ARGS: list[str] | None = None
+
+def _frame_sync_args() -> list[str]:
+  """Passthrough timestamps. ffmpeg 8 dropped -vsync; -fps_mode passthrough is the same mode."""
+  global _SYNC_ARGS
+  if _SYNC_ARGS is None:
+    probe = subprocess.run(
+      ["ffmpeg", "-hide_banner", "-loglevel", "error", "-vsync", "0",
+       "-f", "lavfi", "-i", "color=s=16x16:d=0.04", "-frames:v", "1", "-f", "null", "-"],
+      capture_output=True,
+    )
+    err = probe.stderr.decode(errors="replace")
+    _SYNC_ARGS = ["-fps_mode", "passthrough"] if probe.returncode != 0 and "vsync" in err else ["-vsync", "0"]
+  return _SYNC_ARGS
+
 def decompress_video_data(rawdat, w, h, pix_fmt="rgb24", vid_fmt='hevc', hwaccel="auto", loglevel="info") -> np.ndarray:
   threads = os.getenv("FFMPEG_THREADS", "0")
+  # -vsync is a global option. -fps_mode is an output option and is rejected before -i.
+  sync = _frame_sync_args()
+  before_input = sync if sync[:1] == ["-vsync"] else []
+  after_input = [] if before_input else sync
   args = ["ffmpeg", "-v", loglevel,
           "-threads", threads,
           "-hwaccel", hwaccel,
           "-c:v", "hevc",
-          "-vsync", "0",
+          *before_input,
           "-f", vid_fmt,
           "-flags2", "showall",
           "-i", "pipe:0",
+          *after_input,
           "-f", "rawvideo",
           "-pix_fmt", pix_fmt,
           "pipe:1"]
