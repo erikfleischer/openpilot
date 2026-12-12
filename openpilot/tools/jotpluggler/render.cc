@@ -6,6 +6,9 @@
 
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
+#include <chrono>
+
 namespace fs = std::filesystem;
 
 void draw_fps_overlay(const UiState &state, float top_offset) {
@@ -127,6 +130,48 @@ void save_framebuffer_png(const fs::path &output_path, int width, int height) {
   fs::remove(ppm_path);
 }
 
+void pace_present(GLFWwindow *window) {
+  static bool configured = false;
+  static bool wayland = false;
+  static double frame_s = 1.0 / 60.0;
+  static auto next = std::chrono::steady_clock::now();
+  if (!configured) {
+    configured = true;
+    wayland = glfwGetPlatform() == GLFW_PLATFORM_WAYLAND;
+    if (!wayland) {
+      return;
+    }
+    glfwSwapInterval(0);
+    if (GLFWmonitor *monitor = glfwGetPrimaryMonitor()) {
+      if (const GLFWvidmode *mode = glfwGetVideoMode(monitor)) {
+        if (mode->refreshRate >= 30 && mode->refreshRate <= 240) {
+          frame_s = 1.0 / static_cast<double>(mode->refreshRate);
+        }
+      }
+    }
+  }
+  if (!wayland) {
+    return;
+  }
+
+  const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(frame_s));
+  next += period;
+  if (next < std::chrono::steady_clock::now()) {
+    next = std::chrono::steady_clock::now();
+    return;
+  }
+  while (std::chrono::steady_clock::now() < next) {
+    if (glfwWindowShouldClose(window)) {
+      return;
+    }
+    const double remain = std::chrono::duration<double>(next - std::chrono::steady_clock::now()).count();
+    if (remain <= 0.0) {
+      break;
+    }
+    glfwWaitEventsTimeout(std::min(remain, 0.005));
+  }
+}
+
 void render_frame(GLFWwindow *window, AppSession *session, UiState *state, const fs::path *capture_path) {
   glfwPollEvents();
 
@@ -181,5 +226,10 @@ void render_frame(GLFWwindow *window, AppSession *session, UiState *state, const
     save_framebuffer_png(*capture_path, framebuffer_width, framebuffer_height);
   }
   glfwSwapBuffers(window);
+  // Fullscreen direct scanout on Hyprland does not deliver the frame callback
+  // EGL vsync waits for, so SwapBuffers stops the Wayland loop and the
+  // compositor reports the window as unresponsive. Present immediately and
+  // pace here, where pings are still dispatched.
+  pace_present(window);
   state->suppress_range_side_effects = false;
 }
