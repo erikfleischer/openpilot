@@ -133,9 +133,10 @@ def scan_qlog(url: str) -> list[dict]:
     if kind == "userBookmark":
       marks.append(mono)
     elif kind == "narrowRoadEncodeIdx":
-      road_frames.append((mono, int(msg.narrowRoadEncodeIdx.segmentIdEncode)))
+      # segmentId is the frame's index in the camera file. segmentIdEncode is left unset.
+      road_frames.append((mono, int(msg.narrowRoadEncodeIdx.segmentId)))
     elif kind == "qNarrowRoadEncodeIdx":
-      q_frames.append((mono, int(msg.qNarrowRoadEncodeIdx.segmentIdEncode)))
+      q_frames.append((mono, int(msg.qNarrowRoadEncodeIdx.segmentId)))
     elif kind == "gpsLocationExternal":
       fix = msg.gpsLocationExternal
       lat, lon = float(fix.latitude), float(fix.longitude)
@@ -165,6 +166,7 @@ def scan_qlog(url: str) -> list[dict]:
       "first_mono": first_mono,
       "road_frame": _nearest_frame(road_frames, mono),
       "q_frame": _nearest_frame(q_frames, mono),
+      "frame_field": "segmentId",
       "lat": lat,
       "lon": lon,
       "utc_ms": utc_ms,
@@ -230,8 +232,10 @@ def collect_bookmarks(routes: list[dict], jobs: int, refresh: bool) -> list[Book
       cached = cache["segments"].get(cache_key)
       road = roads[seg] if seg < len(roads) else None
       qcamera = qcams[seg] if seg < len(qcams) else None
-      # Older cache entries only stored the qcamera frame index.
-      stale = cached is not None and any("road_frame" not in record for record in cached)
+      # Older entries stored segmentIdEncode, which the encoder never sets, so every frame was 0.
+      stale = cached is not None and any(
+        "road_frame" not in record or record.get("frame_field") != "segmentId" for record in cached
+      )
       if cached is None or stale:
         pending.append((route, seg, qlogs[seg], cache_key, road, qcamera))
         continue
@@ -361,16 +365,64 @@ def save_map(lat: float, lon: float, dest: Path, session: requests.Session, cach
   crop.save(dest, "JPEG", quality=85)
 
 
+def _fit_width(image: Image.Image) -> Image.Image:
+  image.thumbnail((CAMERA_WIDTH, CAMERA_WIDTH), Image.Resampling.LANCZOS)
+  return image
+
+
+def _video_size(video: Path) -> tuple[int, int]:
+  probe = subprocess.run(
+    ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+     "-of", "csv=p=0:s=x", str(video)],
+    check=True, capture_output=True, text=True, timeout=30,
+  )
+  width, height = (int(part) for part in probe.stdout.strip().splitlines()[0].split("x"))
+  return width, height
+
+
+def _hevc_frame(video: Path, frame_index: int) -> Image.Image:
+  from openpilot.tools.lib.framereader import FrameReader
+
+  # Road camera is raw HEVC. Index the file and decode the GOP that holds this frame.
+  frame = FrameReader(str(video), pix_fmt="rgb24", hwaccel="none", loglevel="error").get(frame_index)
+  return Image.fromarray(frame)
+
+
+def _compressed_frame(video: Path, frame_index: int) -> Image.Image:
+  """Decode one frame from qcamera. The bundled ffmpeg has no select or trim filter."""
+  import numpy as np
+
+  width, height = _video_size(video)
+  frame_bytes = width * height * 3
+  proc = subprocess.Popen(
+    ["ffmpeg", "-v", "error", "-nostdin", "-i", str(video), "-an", "-f", "rawvideo", "-pix_fmt", "rgb24",
+     "-frames:v", str(frame_index + 1), "pipe:1"],
+    stdout=subprocess.PIPE,
+  )
+  assert proc.stdout is not None
+  frame = b""
+  try:
+    for index in range(frame_index + 1):
+      chunk = proc.stdout.read(frame_bytes)
+      if len(chunk) != frame_bytes:
+        raise RuntimeError(f"camera ended before frame {frame_index}")
+      if index == frame_index:
+        frame = chunk
+  finally:
+    proc.stdout.close()
+    code = proc.wait(timeout=60)
+  if code != 0:
+    raise RuntimeError(f"ffmpeg exited {code}")
+  array = np.frombuffer(frame, dtype=np.uint8).reshape((height, width, 3))
+  return Image.fromarray(array)
+
+
 def save_camera_frame(url: str, frame_index: int, dest: Path) -> None:
   dest.parent.mkdir(parents=True, exist_ok=True)
   video = _local_video(url)
-  # Decode this one frame. Road camera is raw HEVC; qcamera is an MPEG-TS.
-  filt = f"select=eq(n\\,{max(0, frame_index)}),scale={CAMERA_WIDTH}:-2"
-  subprocess.run(
-    ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-an", "-vf", filt, "-frames:v", "1", "-q:v", "3", str(dest)],
-    check=True,
-    timeout=300,
-  )
+  frame_index = max(0, int(frame_index))
+  image = _hevc_frame(video, frame_index) if video.suffix == ".hevc" else _compressed_frame(video, frame_index)
+  _fit_width(image).save(dest, "JPEG", quality=85)
 
 
 def _local_video(url: str) -> Path:
@@ -427,6 +479,25 @@ def ensure_images(bookmarks: list[Bookmark], media_dir: Path) -> dict[str, dict[
   return images
 
 
+def save_camera_clip(bookmark: Bookmark, dest: Path) -> None:
+  """Ten seconds of the camera file ending at the bookmark. Used when the UI clip has no log."""
+  if bookmark.camera is None or bookmark.frame is None:
+    raise RuntimeError("no camera for clip")
+  video = _local_video(bookmark.camera)
+  end = (max(0, bookmark.frame) + 1) / 20
+  start = max(0.0, end - CLIP_SECONDS)
+  cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y"]
+  if video.suffix == ".hevc":
+    cmd += ["-f", "hevc"]
+  cmd += [
+    "-ss", f"{start:.3f}", "-i", str(video),
+    "-t", f"{max(0.5, end - start):.3f}", "-an",
+    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+    str(dest),
+  ]
+  subprocess.run(cmd, check=True, timeout=180)
+
+
 def clip_name(bookmark: Bookmark) -> str:
   stamp = bookmark.when.strftime("%Y%m%d-%H%M%S")
   return f"{stamp}-{bookmark.log_id}-{bookmark.segment}-clip.mp4"
@@ -462,7 +533,13 @@ def ensure_clips(bookmarks: list[Bookmark], media_dir: Path) -> dict[str, str]:
       except subprocess.CalledProcessError as err:
         dest.unlink(missing_ok=True)
         print(f"clip failed for {bookmark.route_name}/{bookmark.segment}: {err}", file=sys.stderr)
-        continue
+        try:
+          print(f"camera clip {bookmark.route_name}/{bookmark.segment}", flush=True)
+          save_camera_clip(bookmark, dest)
+        except Exception as clip_err:
+          dest.unlink(missing_ok=True)
+          print(f"camera clip failed for {bookmark.route_name}/{bookmark.segment}: {clip_err}", file=sys.stderr)
+          continue
     if dest.exists() and dest.stat().st_size > 10_000:
       clips[bookmark.key()] = f"media/{name}"
   return clips
