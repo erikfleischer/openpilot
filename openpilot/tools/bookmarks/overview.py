@@ -446,7 +446,9 @@ def _local_video(url: str) -> Path:
 
 def media_name(bookmark: Bookmark, kind: str) -> str:
   stamp = bookmark.when.strftime("%Y%m%d-%H%M%S")
-  return f"{stamp}-{bookmark.log_id}-{bookmark.segment}-{kind}.jpg"
+  # The frame is part of the name so a corrected index replaces the old still.
+  frame = f"-f{bookmark.frame}" if kind in ("road", "qcamera") and bookmark.frame is not None else ""
+  return f"{stamp}-{bookmark.log_id}-{bookmark.segment}-{kind}{frame}.jpg"
 
 
 def ensure_images(bookmarks: list[Bookmark], media_dir: Path) -> dict[str, dict[str, str]]:
