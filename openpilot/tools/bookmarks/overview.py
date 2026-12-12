@@ -594,6 +594,21 @@ def clip_name(bookmark: Bookmark) -> str:
   return f"{stamp}-{bookmark.log_id}-{bookmark.segment}-clip.mp4"
 
 
+def _clip_is_big(path: Path) -> bool:
+  """The big UI renders at 2160x1080. A smaller file is an older clip."""
+  if not path.exists() or path.stat().st_size <= 10_000:
+    return False
+  probe = subprocess.run(
+    ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width",
+     "-of", "csv=p=0", str(path)],
+    capture_output=True, text=True, timeout=30,
+  )
+  try:
+    return int(probe.stdout.strip().splitlines()[0]) >= 1920
+  except (ValueError, IndexError):
+    return False
+
+
 def ensure_clips(bookmarks: list[Bookmark], media_dir: Path) -> dict[str, str]:
   media_dir.mkdir(parents=True, exist_ok=True)
   root = Path(__file__).resolve().parents[3]
@@ -610,13 +625,13 @@ def ensure_clips(bookmarks: list[Bookmark], media_dir: Path) -> dict[str, str]:
   for bookmark in bookmarks:
     name = clip_name(bookmark)
     dest = media_dir / name
-    if not (dest.exists() and dest.stat().st_size > 10_000):
+    if not _clip_is_big(dest):
       start, end = bookmark.clip_window()
       print(f"clip {bookmark.route_name} {start}-{end}s", flush=True)
       try:
         subprocess.run(
           [sys.executable, str(root / "openpilot/tools/clip/run.py"),
-           bookmark.route_name, "-s", str(start), "-e", str(end), "-o", str(dest)],
+           bookmark.route_name, "-s", str(start), "-e", str(end), "--big", "-o", str(dest)],
           check=True,
           env=env,
           cwd=root,
