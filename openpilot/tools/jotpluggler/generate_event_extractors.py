@@ -186,18 +186,20 @@ class Generator:
 
     elem_scalar = scalar_kind(elem_type)
     if elem_scalar is not None or elem_kind == "text":
-      self.emit(indent, f"if ({list_expr}.size() <= 16) {{")
+      # Plan trajectories are CONTROL_N long (17). A list longer than the cap used to be
+      # dropped entirely, which removed index 0 and broke layouts that plot it.
+      count_var = self.tmp("n")
+      self.emit(indent, f"const uint {count_var} = {list_expr}.size() < 32 ? {list_expr}.size() : 32;")
       index_var = self.tmp("i")
-      self.emit(indent + 2, f"for (uint {index_var} = 0; {index_var} < {list_expr}.size(); ++{index_var}) {{")
+      self.emit(indent, f"for (uint {index_var} = 0; {index_var} < {count_var}; ++{index_var}) {{")
       item_series = self.tmp("item_series")
-      self.emit(indent + 4, f"RouteSeries *{item_series} = ensure_list_scalar_series({base_path_var}, {index_var}, series);")
+      self.emit(indent + 2, f"RouteSeries *{item_series} = ensure_list_scalar_series({base_path_var}, {index_var}, series);")
       if elem_scalar == "Enum":
-        self.emit_enum_capture(indent + 4, f"{item_series}->path", enum_names(schema.elementType))
+        self.emit_enum_capture(indent + 2, f"{item_series}->path", enum_names(schema.elementType))
       if elem_kind == "text":
-        self.emit(indent + 4, f"append_text_point({item_series}, tm, {list_expr}[{index_var}], series);")
+        self.emit(indent + 2, f"append_text_point({item_series}, tm, {list_expr}[{index_var}], series);")
       else:
-        self.emit(indent + 4, f"append_fixed_scalar_point({item_series}, tm, {self.scalar_double_expr(f'{list_expr}[{index_var}]', elem_scalar)});")
-      self.emit(indent + 2, "}")
+        self.emit(indent + 2, f"append_fixed_scalar_point({item_series}, tm, {self.scalar_double_expr(f'{list_expr}[{index_var}]', elem_scalar)});")
       self.emit(indent, "}")
       return
 

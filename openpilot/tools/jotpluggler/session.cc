@@ -25,6 +25,8 @@ void sync_camera_feeds(AppSession *session) {
   }
 }
 
+void apply_focus_window(AppSession *session, UiState *state);
+
 void apply_route_data(AppSession *session, UiState *state, RouteData route_data) {
   if (!route_data.route_id.empty()) {
     session->route_id = route_data.route_id;
@@ -43,6 +45,25 @@ void apply_route_data(AppSession *session, UiState *state, RouteData route_data)
   state->has_shared_range = false;
   state->has_tracker_time = false;
   reset_shared_range(state, *session);
+  apply_focus_window(session, state);
+}
+
+void apply_focus_window(AppSession *session, UiState *state) {
+  if (!session->focus_boot_time.has_value() || !session->route_data.has_time_range) {
+    return;
+  }
+  const double t = *session->focus_boot_time - session->route_data.time_origin;
+  state->follow_latest = false;
+  state->has_shared_range = true;
+  state->x_view_min = t - std::max(0.0, session->focus_before);
+  state->x_view_max = t + std::max(0.0, session->focus_after);
+  if (state->x_view_max <= state->x_view_min) {
+    state->x_view_max = state->x_view_min + 1.0;
+  }
+  state->tracker_time = t;
+  state->has_tracker_time = true;
+  clamp_shared_range(state, *session);
+  session->focus_boot_time.reset();
 }
 
 bool restore_undo_layout(AppSession *session, UiState *state, const SketchLayout &layout, const char *status_text) {

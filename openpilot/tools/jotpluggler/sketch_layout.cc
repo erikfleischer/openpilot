@@ -1290,6 +1290,7 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
 
   if (route_data.has_time_range) {
     const double time_offset = route_data.x_min;
+    route_data.time_origin = time_offset;
     for (RouteSeries &series : route_data.series) {
       for (double &tm : series.times) {
         tm -= time_offset;

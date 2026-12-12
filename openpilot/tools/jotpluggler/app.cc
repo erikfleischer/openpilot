@@ -1837,6 +1837,11 @@ int run(const Options &options) {
     .route_id = options.stream ? RouteIdentifier{} : parse_route_identifier(options.route_name),
     .layout = options.layout.empty() ? make_empty_layout() : load_sketch_layout(layout_path),
   };
+  if (options.has_focus) {
+    session.focus_boot_time = static_cast<double>(options.focus_mono_ns) / 1.0e9;
+    session.focus_before = options.focus_before;
+    session.focus_after = options.focus_after;
+  }
   UiState ui_state;
   if (!layout_path.empty() && !session.autosave_path.empty() && fs::exists(session.autosave_path)) {
     session.layout = load_sketch_layout(session.autosave_path);

@@ -10,7 +10,7 @@ import multiprocessing
 import itertools
 import numpy as np
 import tqdm
-from argparse import ArgumentParser
+from argparse import ArgumentParser, BooleanOptionalAction
 from collections.abc import Callable
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -42,7 +42,8 @@ def parse_args():
   parser.add_argument("-f", "--file-size", type=float, default=9.0, help="Target file size in MB")
   parser.add_argument("-x", "--speed", type=int, default=1, help="Speed multiplier")
   parser.add_argument("--demo", action="store_true", help="Use demo route with default timing")
-  parser.add_argument("--big", action="store_true", help="Use big UI (2160x1080)")
+  parser.add_argument("--big", action=BooleanOptionalAction, default=True,
+                      help="Use the C3X UI at 2160x1080 (default). --no-big uses the C4 UI")
   parser.add_argument("--qcam", action="store_true", help="Use qcamera instead of fcamera")
   parser.add_argument("--windowed", action="store_true", help="Show window")
   parser.add_argument("--no-metadata", action="store_true", help="Disable metadata overlay")
@@ -282,7 +283,7 @@ def render_overlays(gui_app, font, big, metadata, title, start_time, frame_idx, 
     draw_text_box(title, 0, 60, title_size, gui_app, font, center=True)
 
 
-def clip(route: Route, output: str, start: int, end: int, headless: bool = True, big: bool = False,
+def clip(route: Route, output: str, start: int, end: int, headless: bool = True, big: bool = True,
          title: str | None = None, show_metadata: bool = True, show_time: bool = True, use_qcam: bool = False):
   timer, duration = Timer(), end - start
 

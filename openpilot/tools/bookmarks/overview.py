@@ -34,6 +34,8 @@ from openpilot.tools.lib.route import Route
 
 CAMERA_WIDTH = 720
 CLIP_SECONDS = 10
+CONNECT_BEFORE = 50
+CONNECT_AFTER = 10
 MAP_SIZE = (280, 180)
 MAP_ZOOM = 15
 TILE_PX = 256
@@ -55,6 +57,11 @@ class Bookmark:
   route_start_ms: int
   camera: str | None = None
   source: str = "qcamera"
+  repo: str = ""
+  repo_url: str | None = None
+  branch: str = ""
+  commit_day: str = ""
+  mono: int = 0
 
   @property
   def when(self) -> datetime:
@@ -68,10 +75,34 @@ class Bookmark:
       end = start + 1
     return start, end
 
+  def connect_window(self) -> tuple[int, int]:
+    """Seconds from the route start: 50s before the bookmark and 10s after."""
+    bookmark_s = max(0, int(round((self.utc_ms - self.route_start_ms) / 1000)))
+    start = max(0, bookmark_s - CONNECT_BEFORE)
+    end = bookmark_s + CONNECT_AFTER
+    if end <= start:
+      end = start + 1
+    return start, end
+
   @property
   def connect_url(self) -> str:
-    start, end = self.clip_window()
+    start, end = self.connect_window()
     return f"https://connect.comma.ai/{self.dongle_id}/{self.log_id}/{start}/{end}"
+
+  def jotpluggler_url(self) -> str | None:
+    """Same 50s-before / 10s-after window, opened in jotpluggler.
+
+    Neighboring segments are included because a segment is 60s and the window
+    crosses one boundary. The cursor is the bookmark's logMonoTime.
+    """
+    if self.mono <= 0:
+      return None
+    begin = max(0, self.segment - 1)
+    end = self.segment + 1
+    return (
+      f"jotpluggler://{self.dongle_id}/{self.log_id}/{begin}:{end}"
+      f"/{self.mono}/{CONNECT_BEFORE}/{CONNECT_AFTER}"
+    )
 
   def key(self) -> str:
     return f"{self.route_name}/{self.segment}/{self.utc_ms}"
@@ -124,6 +155,7 @@ def scan_qlog(url: str) -> list[dict]:
   q_frames: list[tuple[int, int]] = []
   fixes: list[tuple[int, float, float, int]] = []
   marks: list[int] = []
+  build: dict[str, str] = {}
   first_mono: int | None = None
   for msg in LogReader(url, ReadMode.QLOG):
     mono = int(msg.logMonoTime)
@@ -132,6 +164,14 @@ def scan_qlog(url: str) -> list[dict]:
     kind = msg.which()
     if kind == "userBookmark":
       marks.append(mono)
+    elif kind == "initData" and not build:
+      data = msg.initData
+      build = {
+        "git_remote": str(data.gitRemote or ""),
+        "git_branch": str(data.gitBranch or ""),
+        "git_commit_date": str(data.gitCommitDate or ""),
+        "git_src_commit_date": str(data.gitSrcCommitDate or ""),
+      }
     elif kind == "narrowRoadEncodeIdx":
       # segmentId is the frame's index in the camera file. segmentIdEncode is left unset.
       road_frames.append((mono, int(msg.narrowRoadEncodeIdx.segmentId)))
@@ -170,6 +210,11 @@ def scan_qlog(url: str) -> list[dict]:
       "lat": lat,
       "lon": lon,
       "utc_ms": utc_ms,
+      "git_remote": "",
+      "git_branch": "",
+      "git_commit_date": "",
+      "git_src_commit_date": "",
+      **build,
     })
   return found
 
@@ -234,7 +279,8 @@ def collect_bookmarks(routes: list[dict], jobs: int, refresh: bool) -> list[Book
       qcamera = qcams[seg] if seg < len(qcams) else None
       # Older entries stored segmentIdEncode, which the encoder never sets, so every frame was 0.
       stale = cached is not None and any(
-        "road_frame" not in record or record.get("frame_field") != "segmentId" for record in cached
+        "road_frame" not in record or record.get("frame_field") != "segmentId" or "git_remote" not in record
+        for record in cached
       )
       if cached is None or stale:
         pending.append((route, seg, qlogs[seg], cache_key, road, qcamera))
@@ -278,6 +324,43 @@ def collect_bookmarks(routes: list[dict], jobs: int, refresh: bool) -> list[Book
   return sorted(bookmarks, key=lambda item: item.utc_ms, reverse=True)
 
 
+def _repo_name(remote: str) -> tuple[str, str | None]:
+  text = remote.strip().strip("'\"")
+  if not text:
+    return "", None
+  cleaned = text.removesuffix(".git")
+  if cleaned.startswith("git@"):
+    host, _, path = cleaned[4:].partition(":")
+    cleaned = f"{host}/{path}"
+  elif "://" in cleaned:
+    cleaned = cleaned.split("://", 1)[1]
+  parts = [part for part in cleaned.split("/") if part]
+  if len(parts) >= 3 and "." in parts[0]:
+    return f"{parts[-2]}/{parts[-1]}", "https://" + "/".join(parts[:3])
+  if text.startswith("http"):
+    return text, text
+  return text, None
+
+
+def _commit_day(raw: str) -> str:
+  """GitCommitDate is '%ct %ci', sometimes wrapped in quotes."""
+  for part in raw.strip().strip("'\"").split():
+    if len(part) == 10 and part[4] == "-" and part[7] == "-":
+      try:
+        return datetime.strptime(part, "%Y-%m-%d").strftime("%-d %b %Y")
+      except ValueError:
+        continue
+  return ""
+
+
+def _build_info(record: dict) -> tuple[str, str | None, str, str]:
+  repo, repo_url = _repo_name(str(record.get("git_remote") or ""))
+  branch = str(record.get("git_branch") or "").strip().strip("'\"")
+  # Prebuilt releases record the source commit separately from the branch tip.
+  day = _commit_day(str(record.get("git_src_commit_date") or "")) or _commit_day(str(record.get("git_commit_date") or ""))
+  return repo, repo_url, branch, day
+
+
 def _choose_camera(record: dict, road: str | None, qcamera: str | None) -> tuple[str | None, int | None, str]:
   road_frame = record.get("road_frame")
   q_frame = record.get("q_frame", record.get("frame"))
@@ -300,6 +383,7 @@ def _bookmarks_from_records(dongle_id: str, log_id: str, route_name: str, seg: i
     if utc_ms is None:
       continue
     camera, frame, source = _choose_camera(record, road, qcamera)
+    repo, repo_url, branch, commit_day = _build_info(record)
     found.append(Bookmark(
       route_name=route_name,
       dongle_id=dongle_id,
@@ -312,6 +396,11 @@ def _bookmarks_from_records(dongle_id: str, log_id: str, route_name: str, seg: i
       route_start_ms=route_start_ms,
       camera=camera,
       source=source,
+      repo=repo,
+      repo_url=repo_url,
+      branch=branch,
+      commit_day=commit_day,
+      mono=int(record.get("mono") or 0),
     ))
   return found
 
@@ -547,6 +636,24 @@ def ensure_clips(bookmarks: list[Bookmark], media_dir: Path) -> dict[str, str]:
   return clips
 
 
+def _build_html(bookmark: Bookmark) -> str:
+  parts: list[str] = []
+  if bookmark.repo:
+    label = html.escape(bookmark.repo)
+    if bookmark.repo_url:
+      url = html.escape(bookmark.repo_url, quote=True)
+      parts.append(f'<a href="{url}" target="_blank" rel="noopener">{label}</a>')
+    else:
+      parts.append(label)
+  if bookmark.branch:
+    parts.append(html.escape(bookmark.branch))
+  if bookmark.commit_day:
+    parts.append(html.escape(bookmark.commit_day))
+  if not parts:
+    return ""
+  return f'<p class="build">{ "<br>".join(parts) }</p>'
+
+
 def render_html(bookmarks: list[Bookmark], images: dict[str, dict[str, str]], clips: dict[str, str], days: int) -> str:
   groups: dict[str, list[Bookmark]] = {}
   for bookmark in bookmarks:
@@ -576,13 +683,20 @@ def render_html(bookmarks: list[Bookmark], images: dict[str, dict[str, str]], cl
         if mini else '<div class="missing map">No position</div>'
       )
       href = html.escape(bookmark.connect_url, quote=True)
+      jot_url = bookmark.jotpluggler_url()
+      jot_link = (
+        f'<a href="{html.escape(jot_url, quote=True)}">Open in jotpluggler</a>'
+        if jot_url else ""
+      )
       cards.append(
         f'''<article class="card">
           <div class="meta">
             <time datetime="{bookmark.when.isoformat()}">{html.escape(clock)}</time>
+            {_build_html(bookmark)}
             {map_html}
             {clip_link}
-            <a href="{href}">Open in connect</a>
+            <a href="{href}" target="_blank" rel="noopener">Open in connect</a>
+            {jot_link}
           </div>
           {camera_html}
         </article>'''
@@ -608,6 +722,8 @@ def render_html(bookmarks: list[Bookmark], images: dict[str, dict[str, str]], cl
     .card {{ display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0.8rem 1rem; background: #fff; border: 1px solid #e2ddd2; border-radius: 10px; padding: 0.8rem; margin: 0 0 0.8rem; }}
     .meta {{ display: flex; flex-direction: column; gap: 0.55rem; }}
     time {{ font-variant-numeric: tabular-nums; font-size: 1.35rem; font-weight: 650; }}
+    .build {{ margin: 0; color: #5c584f; font-size: 0.82rem; }}
+    .build a {{ color: inherit; }}
     a {{ color: #1d4e89; text-decoration: none; }}
     a:hover {{ text-decoration: underline; }}
     .map, .camera, video.camera, .missing {{ border-radius: 6px; }}
@@ -661,6 +777,8 @@ def main() -> None:
   clips = ensure_clips(bookmarks, media_dir)
   args.out.parent.mkdir(parents=True, exist_ok=True)
   args.out.write_text(render_html(bookmarks, images, clips, args.days))
+  opener = Path(__file__).with_name("open_jotpluggler.py")
+  subprocess.run([sys.executable, str(opener), "--install"], check=False)
   print(args.out, flush=True)
 
 

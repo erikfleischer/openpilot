@@ -35,6 +35,10 @@ struct Options {
   bool sync_load = false;
   bool stream = false;
   bool migrate = true;
+  bool has_focus = false;
+  uint64_t focus_mono_ns = 0;
+  double focus_before = 50.0;
+  double focus_after = 10.0;
   double stream_buffer_seconds = 30.0;
 };
 
@@ -361,6 +365,8 @@ struct RouteData {
   bool has_time_range = false;
   double x_min = 0.0;
   double x_max = 1.0;
+  // Boot seconds of the sample that lands at x = 0 after the route is rebased.
+  double time_origin = 0.0;
 };
 
 struct StreamExtractBatch {
@@ -528,6 +534,10 @@ struct AppSession {
   double next_stream_custom_refresh_time = 0.0;
   bool stream_paused = false;
   std::optional<double> stream_time_offset;
+  // One-shot view: boot seconds of a point, shown with focus_before/focus_after around it.
+  std::optional<double> focus_boot_time;
+  double focus_before = 50.0;
+  double focus_after = 10.0;
 };
 
 struct TabUiState {

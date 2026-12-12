@@ -1,3 +1,4 @@
+#include <cerrno>
 #include <cstdlib>
 #include <iostream>
 
@@ -23,6 +24,9 @@ void print_usage(const char *argv0) {
       << "  --show\n"
       << "  --sync-load\n"
       << "  --no-migration\n"
+      << "  --focus <logMonoTime ns>   Place the cursor here\n"
+      << "  --focus-before <seconds>   View this far before --focus (default 50)\n"
+      << "  --focus-after <seconds>    View this far after --focus (default 10)\n"
       << "\n"
       << "Examples:\n"
       << "  " << argv0 << "\n"
@@ -38,6 +42,15 @@ bool parse_int(const char *value, int *out) {
   const long parsed = std::strtol(value, &end, 10);
   if (end == nullptr || *end != '\0') return false;
   *out = static_cast<int>(parsed);
+  return true;
+}
+
+bool parse_u64(const char *value, uint64_t *out) {
+  char *end = nullptr;
+  errno = 0;
+  const unsigned long long parsed = std::strtoull(value, &end, 10);
+  if (end == nullptr || end == value || *end != '\0' || errno != 0) return false;
+  *out = static_cast<uint64_t>(parsed);
   return true;
 }
 
@@ -97,6 +110,22 @@ int main(int argc, char *argv[]) {
       options.sync_load = true;
     } else if (arg == "--no-migration") {
       options.migrate = false;
+    } else if (arg == "--focus") {
+      if (!parse_u64(require_value("--focus"), &options.focus_mono_ns)) {
+        std::cerr << "Invalid focus time\n";
+        return 2;
+      }
+      options.has_focus = true;
+    } else if (arg == "--focus-before") {
+      if (!parse_double(require_value("--focus-before"), &options.focus_before) || options.focus_before < 0.0) {
+        std::cerr << "Invalid focus-before seconds\n";
+        return 2;
+      }
+    } else if (arg == "--focus-after") {
+      if (!parse_double(require_value("--focus-after"), &options.focus_after) || options.focus_after < 0.0) {
+        std::cerr << "Invalid focus-after seconds\n";
+        return 2;
+      }
     } else if (arg == "--help" || arg == "-h") {
       print_usage(argv[0]);
       return 0;
