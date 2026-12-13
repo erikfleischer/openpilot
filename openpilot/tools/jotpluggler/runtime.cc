@@ -58,6 +58,7 @@ bool stream_batch_has_data(const StreamExtractBatch &batch) {
       || !batch.can_messages.empty()
       || !batch.logs.empty()
       || !batch.timeline.empty()
+      || !batch.bookmarks.empty()
       || !batch.enum_info.empty()
       || !batch.car_fingerprint.empty()
       || !batch.dbc_name.empty();
@@ -544,6 +545,11 @@ struct StreamPoller::Impl {
       dst->timeline.insert(dst->timeline.end(),
                            std::make_move_iterator(src->timeline.begin()),
                            std::make_move_iterator(src->timeline.end()));
+    }
+    if (!src->bookmarks.empty()) {
+      dst->bookmarks.insert(dst->bookmarks.end(),
+                            std::make_move_iterator(src->bookmarks.begin()),
+                            std::make_move_iterator(src->bookmarks.end()));
     }
     for (auto &[path, info] : src->enum_info) {
       dst->enum_info[path] = std::move(info);

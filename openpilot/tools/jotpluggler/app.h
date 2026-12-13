@@ -237,6 +237,9 @@ struct CanMessageData {
   std::vector<CanFrameSample> samples;
 };
 
+// A second userBookmark from the same press arrives inside this window.
+inline constexpr double kUserBookmarkDebounceSeconds = 2.0;
+
 struct TimelineEntry {
   enum class Type : uint8_t {
     None,
@@ -357,6 +360,7 @@ struct RouteData {
   GpsTrace gps_trace;
   std::vector<LogEntry> logs;
   std::vector<TimelineEntry> timeline;
+  std::vector<double> bookmarks;
   std::unordered_map<std::string, EnumInfo> enum_info;
   std::unordered_map<std::string, SeriesFormat> series_formats;
   std::string car_fingerprint;
@@ -375,6 +379,7 @@ struct StreamExtractBatch {
   std::vector<CanMessageData> can_messages;
   std::vector<LogEntry> logs;
   std::vector<TimelineEntry> timeline;
+  std::vector<double> bookmarks;
   std::unordered_map<std::string, EnumInfo> enum_info;
   std::string car_fingerprint;
   std::string dbc_name;

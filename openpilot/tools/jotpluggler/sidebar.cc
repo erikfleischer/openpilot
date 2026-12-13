@@ -27,6 +27,29 @@ void reset_timeline_view(UiState *state, const AppSession &session) {
   reset_shared_range(state, session);
 }
 
+std::optional<double> bookmark_under_cursor(const std::vector<double> &bookmarks,
+                                           double route_min,
+                                           double route_max,
+                                           float bar_x0,
+                                           float bar_x1,
+                                           float mouse_x,
+                                           float hit_px) {
+  std::optional<double> best;
+  float best_dx = hit_px;
+  for (double bookmark : bookmarks) {
+    if (bookmark < route_min || bookmark > route_max) {
+      continue;
+    }
+    const float x = timeline_time_to_x(bookmark, route_min, route_max, bar_x0, bar_x1);
+    const float dx = std::abs(x - mouse_x);
+    if (dx <= best_dx) {
+      best_dx = dx;
+      best = bookmark;
+    }
+  }
+  return best;
+}
+
 void draw_timeline_bar_contents(const AppSession &session, UiState *state, float width) {
   if (!session.route_data.has_time_range) {
     ImGui::Dummy(ImVec2(width, TIMELINE_BAR_HEIGHT));
@@ -73,6 +96,21 @@ void draw_timeline_bar_contents(const AppSession &session, UiState *state, float
     }
   }
 
+  const ImU32 bookmark_color = IM_COL32(255, 214, 0, 255);
+  constexpr float kBookmarkHalfWidth = 2.0f;
+  for (double bookmark : session.route_data.bookmarks) {
+    if (bookmark < route_min || bookmark > route_max) {
+      continue;
+    }
+    const float x = timeline_time_to_x(bookmark, route_min, route_max, bar_min.x, bar_max.x);
+    const float x0 = std::max(bar_min.x, x - kBookmarkHalfWidth);
+    const float x1 = std::min(bar_max.x, x + kBookmarkHalfWidth);
+    if (x1 <= x0) {
+      continue;
+    }
+    draw_list->AddRectFilled(ImVec2(x0, bar_min.y), ImVec2(x1, bar_max.y), bookmark_color);
+  }
+
   draw_list->AddLine(ImVec2(vp_left, bar_min.y), ImVec2(vp_left, bar_max.y), IM_COL32(60, 70, 80, 200), 1.0f);
   draw_list->AddLine(ImVec2(vp_right, bar_min.y), ImVec2(vp_right, bar_max.y), IM_COL32(60, 70, 80, 200), 1.0f);
   if (state->has_tracker_time) {
@@ -83,24 +121,42 @@ void draw_timeline_bar_contents(const AppSession &session, UiState *state, float
   draw_list->AddRect(bar_min, bar_max, IM_COL32(170, 178, 186, 255), 0.0f, 0, 1.0f);
 
   const float edge_grab = 4.0f;
+  constexpr float kBookmarkHitPx = 4.0f;
   const float mouse_x = ImGui::GetIO().MousePos.x;
   const double mouse_time = timeline_x_to_time(mouse_x, route_min, route_max, bar_min.x, bar_max.x);
+  const std::optional<double> bookmark_hit = bookmark_under_cursor(session.route_data.bookmarks,
+                                                                  route_min, route_max,
+                                                                  bar_min.x, bar_max.x,
+                                                                  mouse_x, kBookmarkHitPx);
   if (double_clicked) {
     reset_timeline_view(state, session);
   } else if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-    state->timeline_drag_anchor_time = mouse_time;
-    state->timeline_drag_anchor_x_min = state->x_view_min;
-    state->timeline_drag_anchor_x_max = state->x_view_max;
-    if (std::abs(mouse_x - vp_left) <= edge_grab) {
-      state->timeline_drag_mode = TimelineDragMode::ResizeLeft;
-    } else if (std::abs(mouse_x - vp_right) <= edge_grab) {
-      state->timeline_drag_mode = TimelineDragMode::ResizeRight;
-    } else if (mouse_x >= vp_left && mouse_x <= vp_right) {
-      state->timeline_drag_mode = TimelineDragMode::PanViewport;
-    } else {
-      state->timeline_drag_mode = TimelineDragMode::ScrubCursor;
-      state->tracker_time = std::clamp(mouse_time, route_min, route_max);
+    if (bookmark_hit.has_value()) {
+      state->timeline_drag_mode = TimelineDragMode::None;
+      state->tracker_time = *bookmark_hit;
       state->has_tracker_time = true;
+      state->follow_latest = false;
+      if (*bookmark_hit < state->x_view_min || *bookmark_hit > state->x_view_max) {
+        const double span = std::max(MIN_HORIZONTAL_ZOOM_SECONDS, state->x_view_max - state->x_view_min);
+        state->x_view_min = *bookmark_hit - span * 0.5;
+        state->x_view_max = state->x_view_min + span;
+        clamp_shared_range(state, session);
+      }
+    } else {
+      state->timeline_drag_anchor_time = mouse_time;
+      state->timeline_drag_anchor_x_min = state->x_view_min;
+      state->timeline_drag_anchor_x_max = state->x_view_max;
+      if (std::abs(mouse_x - vp_left) <= edge_grab) {
+        state->timeline_drag_mode = TimelineDragMode::ResizeLeft;
+      } else if (std::abs(mouse_x - vp_right) <= edge_grab) {
+        state->timeline_drag_mode = TimelineDragMode::ResizeRight;
+      } else if (mouse_x >= vp_left && mouse_x <= vp_right) {
+        state->timeline_drag_mode = TimelineDragMode::PanViewport;
+      } else {
+        state->timeline_drag_mode = TimelineDragMode::ScrubCursor;
+        state->tracker_time = std::clamp(mouse_time, route_min, route_max);
+        state->has_tracker_time = true;
+      }
     }
   }
 
@@ -133,13 +189,19 @@ void draw_timeline_bar_contents(const AppSession &session, UiState *state, float
   }
 
   if (hovered) {
-    if (std::abs(mouse_x - vp_left) <= edge_grab || std::abs(mouse_x - vp_right) <= edge_grab) {
+    if (bookmark_hit.has_value()) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    } else if (std::abs(mouse_x - vp_left) <= edge_grab || std::abs(mouse_x - vp_right) <= edge_grab) {
       ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     } else if (mouse_x >= vp_left && mouse_x <= vp_right) {
       ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     ImGui::BeginTooltip();
-    ImGui::Text("t=%.1fs — %s", mouse_time, timeline_entry_label(timeline_type_at_time(session.route_data.timeline, mouse_time)));
+    if (bookmark_hit.has_value()) {
+      ImGui::Text("t=%.1fs — %s — bookmark", *bookmark_hit, timeline_entry_label(timeline_type_at_time(session.route_data.timeline, *bookmark_hit)));
+    } else {
+      ImGui::Text("t=%.1fs — %s", mouse_time, timeline_entry_label(timeline_type_at_time(session.route_data.timeline, mouse_time)));
+    }
     ImGui::EndTooltip();
   }
 }

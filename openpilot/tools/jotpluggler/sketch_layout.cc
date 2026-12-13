@@ -101,6 +101,7 @@ struct LoadedRouteArtifacts {
   std::vector<CanMessageData> can_messages;
   std::vector<LogEntry> logs;
   std::vector<TimelineEntry> timeline;
+  std::vector<double> bookmarks;
   std::vector<ThumbnailFrame> thumbnails;
   std::unordered_map<std::string, EnumInfo> enum_info;
 };
@@ -673,6 +674,34 @@ std::vector<TimelineEntry> extract_segment_timeline(const std::vector<Event> &ev
   return timeline;
 }
 
+std::vector<double> extract_segment_bookmarks(const std::vector<Event> &events) {
+  std::vector<double> bookmarks;
+  for (const Event &event_record : events) {
+    if (event_record.which != cereal::Event::Which::USER_BOOKMARK) {
+      continue;
+    }
+    with_parseable_event(event_record.data, [&](const cereal::Event::Reader &event) {
+      bookmarks.push_back(static_cast<double>(event.getLogMonoTime()) / 1.0e9);
+    });
+  }
+  return bookmarks;
+}
+
+void collapse_user_bookmarks(std::vector<double> *bookmarks) {
+  if (bookmarks == nullptr || bookmarks->size() < 2) {
+    return;
+  }
+  std::sort(bookmarks->begin(), bookmarks->end());
+  size_t kept = 1;
+  for (size_t i = 1; i < bookmarks->size(); ++i) {
+    if ((*bookmarks)[i] - (*bookmarks)[kept - 1] < kUserBookmarkDebounceSeconds) {
+      continue;
+    }
+    (*bookmarks)[kept++] = (*bookmarks)[i];
+  }
+  bookmarks->resize(kept);
+}
+
 std::vector<LogEntry> extract_segment_logs(const std::vector<Event> &events) {
   std::vector<LogEntry> logs;
   logs.reserve(events.size() / 8);
@@ -1209,6 +1238,7 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
                            std::vector<CanMessageData> &&can_messages,
                            std::vector<LogEntry> &&logs,
                            std::vector<TimelineEntry> &&timeline,
+                           std::vector<double> &&bookmarks,
                            std::vector<ThumbnailFrame> &&thumbnails,
                            std::unordered_map<std::string, EnumInfo> &&enum_info,
                            std::string car_fingerprint,
@@ -1279,6 +1309,15 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
     route_data.x_min = timeline.front().start_time;
     route_data.x_max = timeline.back().end_time;
   }
+  if (!route_data.has_time_range && !bookmarks.empty()) {
+    route_data.has_time_range = true;
+    route_data.x_min = bookmarks.front();
+    route_data.x_max = bookmarks.front();
+    for (double bookmark : bookmarks) {
+      route_data.x_min = std::min(route_data.x_min, bookmark);
+      route_data.x_max = std::max(route_data.x_max, bookmark);
+    }
+  }
   std::sort(thumbnails.begin(), thumbnails.end(), [](const ThumbnailFrame &a, const ThumbnailFrame &b) {
     return a.timestamp < b.timestamp;
   });
@@ -1309,6 +1348,9 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
       entry.start_time -= time_offset;
       entry.end_time -= time_offset;
     }
+    for (double &bookmark : bookmarks) {
+      bookmark -= time_offset;
+    }
     for (ThumbnailFrame &thumbnail : thumbnails) {
       thumbnail.timestamp -= time_offset;
     }
@@ -1329,6 +1371,8 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
     merged_timeline.push_back(std::move(entry));
   }
   route_data.timeline = std::move(merged_timeline);
+  collapse_user_bookmarks(&bookmarks);
+  route_data.bookmarks = std::move(bookmarks);
   route_data.thumbnails = std::move(thumbnails);
   std::sort(can_messages.begin(), can_messages.end(), [](const CanMessageData &a, const CanMessageData &b) {
     return std::make_tuple(a.id.service, a.id.bus, a.id.address)
@@ -1585,6 +1629,7 @@ LoadedRouteArtifacts load_route_series_parallel(
     std::optional<InitDataSnapshot> init_data;
     std::vector<LogEntry> logs;
     std::vector<TimelineEntry> timeline;
+    std::vector<double> bookmarks;
     std::vector<ThumbnailFrame> thumbnails;
   };
 
@@ -1663,6 +1708,7 @@ LoadedRouteArtifacts load_route_series_parallel(
         if (results[index].init_data) break;
       }
       results[index].timeline = extract_segment_timeline(reader.events);
+      results[index].bookmarks = extract_segment_bookmarks(reader.events);
       results[index].thumbnails = extract_segment_thumbnails(reader.events, segment_number);
       segment_stats.extract_seconds = std::chrono::duration<double>(LoadStats::Clock::now() - extract_start).count();
       segment_stats.event_count = reader.events.size();
@@ -1690,6 +1736,7 @@ LoadedRouteArtifacts load_route_series_parallel(
   }
   std::vector<LogEntry> logs;
   std::vector<TimelineEntry> timeline;
+  std::vector<double> bookmarks;
   std::vector<ThumbnailFrame> thumbnails;
   for (SegmentResult &result : results) {
     if (!result.logs.empty()) {
@@ -1701,6 +1748,11 @@ LoadedRouteArtifacts load_route_series_parallel(
       timeline.insert(timeline.end(),
                       std::make_move_iterator(result.timeline.begin()),
                       std::make_move_iterator(result.timeline.end()));
+    }
+    if (!result.bookmarks.empty()) {
+      bookmarks.insert(bookmarks.end(),
+                       std::make_move_iterator(result.bookmarks.begin()),
+                       std::make_move_iterator(result.bookmarks.end()));
     }
     if (!result.thumbnails.empty()) {
       thumbnails.insert(thumbnails.end(),
@@ -1719,6 +1771,7 @@ LoadedRouteArtifacts load_route_series_parallel(
   artifacts.can_messages = std::move(merged.can_messages);
   artifacts.logs = std::move(logs);
   artifacts.timeline = std::move(timeline);
+  artifacts.bookmarks = std::move(bookmarks);
   artifacts.thumbnails = std::move(thumbnails);
   artifacts.enum_info = std::move(merged.enum_info);
   stats->merge_end = LoadStats::Clock::now();
@@ -1769,6 +1822,7 @@ struct StreamAccumulator::Impl {
   SeriesAccumulator series = make_series_accumulator(schema);
   std::vector<LogEntry> logs;
   std::vector<TimelineEntry> timeline;
+  std::vector<double> bookmarks;
   std::string last_alert_key;
   std::string manual_dbc_name;
   std::string detected_dbc_name;
@@ -1830,6 +1884,12 @@ void StreamAccumulator::appendEvent(kj::ArrayPtr<const capnp::word> data) {
       append_timeline_entry(&impl_->timeline, boot_time - *impl_->time_offset,
                             alert_status_to_timeline_type(sd.getAlertStatus(), sd.getEnabled()));
     }
+    if (which == cereal::Event::Which::USER_BOOKMARK) {
+      const double bookmark_time = boot_time - *impl_->time_offset;
+      if (impl_->bookmarks.empty() || bookmark_time - impl_->bookmarks.back() >= kUserBookmarkDebounceSeconds) {
+        impl_->bookmarks.push_back(bookmark_time);
+      }
+    }
   });
 }
 
@@ -1859,7 +1919,7 @@ StreamExtractBatch StreamAccumulator::takeBatch() {
     batch.has_time_offset = true;
     batch.time_offset = *impl_->time_offset;
   }
-  if (impl_->logs.empty() && impl_->timeline.empty()
+  if (impl_->logs.empty() && impl_->timeline.empty() && impl_->bookmarks.empty()
       && populated_series_count(impl_->series) == 0
       && impl_->series.enum_info.empty()
       && impl_->series.can_messages.empty()) {
@@ -1872,9 +1932,11 @@ StreamExtractBatch StreamAccumulator::takeBatch() {
   batch.series = collect_series(std::move(emitted));
   batch.logs = std::move(impl_->logs);
   batch.timeline = std::move(impl_->timeline);
+  batch.bookmarks = std::move(impl_->bookmarks);
   impl_->series = make_series_accumulator(impl_->schema);
   impl_->logs.clear();
   impl_->timeline.clear();
+  impl_->bookmarks.clear();
   return batch;
 }
 
@@ -1932,6 +1994,7 @@ RouteData load_route_data(const std::string &route_name,
                                           std::move(artifacts.can_messages),
                                           std::move(artifacts.logs),
                                           std::move(artifacts.timeline),
+                                          std::move(artifacts.bookmarks),
                                           std::move(artifacts.thumbnails),
                                           std::move(artifacts.enum_info),
                                           metadata.car_fingerprint,

@@ -22,6 +22,10 @@ std::optional<double> stream_batch_extreme_time(const StreamExtractBatch &batch,
     const double t = cmp(batch.timeline.front().start_time, batch.timeline.back().end_time);
     result = result.has_value() ? cmp(*result, t) : t;
   }
+  if (!batch.bookmarks.empty()) {
+    const double t = cmp(batch.bookmarks.front(), batch.bookmarks.back());
+    result = result.has_value() ? cmp(*result, t) : t;
+  }
   for (const CanMessageData &message : batch.can_messages) {
     if (!message.samples.empty()) {
       const double t = cmp(message.samples.front().mono_time, message.samples.back().mono_time);
@@ -54,6 +58,19 @@ bool layout_has_custom_curves(const SketchLayout &layout) {
     }
   }
   return false;
+}
+
+void append_stream_bookmarks(std::vector<double> *bookmarks, const std::vector<double> &incoming) {
+  for (double time : incoming) {
+    auto it = std::lower_bound(bookmarks->begin(), bookmarks->end(), time);
+    if (it != bookmarks->end() && *it - time < kUserBookmarkDebounceSeconds) {
+      continue;
+    }
+    if (it != bookmarks->begin() && time - *(it - 1) < kUserBookmarkDebounceSeconds) {
+      continue;
+    }
+    bookmarks->insert(it, time);
+  }
 }
 
 void append_stream_timeline_entries(std::vector<TimelineEntry> *timeline, std::vector<TimelineEntry> entries) {
@@ -133,6 +150,9 @@ void apply_stream_batch(AppSession *session, UiState *state, StreamExtractBatch 
   }
   if (!batch.timeline.empty()) {
     append_stream_timeline_entries(&session->route_data.timeline, std::move(batch.timeline));
+  }
+  if (!batch.bookmarks.empty()) {
+    append_stream_bookmarks(&session->route_data.bookmarks, batch.bookmarks);
   }
 
   for (CanMessageData &incoming : batch.can_messages) {
