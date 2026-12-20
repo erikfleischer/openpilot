@@ -38,6 +38,7 @@ DEFAULT_DB = AUTOSPEED_DIR / "autospeed.sqlite"
 
 CARSTATE_MAX_DT = 0.05
 CONTROL_MAX_DT = 0.05
+LEAD_MAX_DT = 0.1
 GPS_MAX_DT = 1.5
 BEARING_MAX_DT = 1.5
 MIN_PLAUSIBLE_UNIX_S = 1704067200  # 2024-01-01
@@ -67,6 +68,12 @@ CREATE TABLE IF NOT EXISTS samples (
   can_valid INTEGER,
   gear_shifter TEXT,
   driving_valid INTEGER,
+  lead_one_prob REAL,
+  lead_one_v REAL,
+  lead_one_present INTEGER,
+  lead_two_prob REAL,
+  lead_two_v REAL,
+  lead_two_present INTEGER,
   PRIMARY KEY (segment_name, t_unix)
 );
 
@@ -290,6 +297,14 @@ def process_rlog(path_str: str, forced_offset: float | None = None) -> dict:
   t_ctrl: list[int] = []
   curvature: list[float] = []
 
+  t_lead: list[int] = []
+  lead_one_prob: list[float] = []
+  lead_one_v: list[float] = []
+  lead_one_present: list[float] = []
+  lead_two_prob: list[float] = []
+  lead_two_v: list[float] = []
+  lead_two_present: list[float] = []
+
   t_gps: list[int] = []
   lat: list[float] = []
   lon: list[float] = []
@@ -329,6 +344,15 @@ def process_rlog(path_str: str, forced_offset: float | None = None) -> dict:
         elif which == "controlsState":
           t_ctrl.append(mono)
           curvature.append(float(msg.controlsState.curvature))
+        elif which == "radarState":
+          rs = msg.radarState
+          t_lead.append(mono)
+          lead_one_prob.append(float(rs.leadOne.modelProb))
+          lead_one_v.append(float(rs.leadOne.vLeadK))
+          lead_one_present.append(1.0 if rs.leadOne.present else 0.0)
+          lead_two_prob.append(float(rs.leadTwo.modelProb))
+          lead_two_v.append(float(rs.leadTwo.vLeadK))
+          lead_two_present.append(1.0 if rs.leadTwo.present else 0.0)
         elif which in ("gpsLocation", "gpsLocationExternal"):
           gps = getattr(msg, which)
           result["gps_message"] = which
@@ -382,6 +406,18 @@ def process_rlog(path_str: str, forced_offset: float | None = None) -> dict:
     curvature_i = interp_linear(to_unix(t_ctrl), _as_float_array(curvature), t_grid, CONTROL_MAX_DT)
   else:
     curvature_i = np.full(t_grid.shape, np.nan)
+
+  if t_lead:
+    t_lead_u = to_unix(t_lead)
+    lead_one_prob_i = interp_linear(t_lead_u, _as_float_array(lead_one_prob), t_grid, LEAD_MAX_DT)
+    lead_one_v_i = interp_linear(t_lead_u, _as_float_array(lead_one_v), t_grid, LEAD_MAX_DT)
+    lead_one_present_i = sample_nearest(t_lead_u, _as_float_array(lead_one_present), t_grid, LEAD_MAX_DT)
+    lead_two_prob_i = interp_linear(t_lead_u, _as_float_array(lead_two_prob), t_grid, LEAD_MAX_DT)
+    lead_two_v_i = interp_linear(t_lead_u, _as_float_array(lead_two_v), t_grid, LEAD_MAX_DT)
+    lead_two_present_i = sample_nearest(t_lead_u, _as_float_array(lead_two_present), t_grid, LEAD_MAX_DT)
+  else:
+    lead_one_prob_i = lead_one_v_i = lead_one_present_i = np.full(t_grid.shape, np.nan)
+    lead_two_prob_i = lead_two_v_i = lead_two_present_i = np.full(t_grid.shape, np.nan)
 
   if t_gps:
     t_gps_u = to_unix(t_gps)
@@ -439,6 +475,12 @@ def process_rlog(path_str: str, forced_offset: float | None = None) -> dict:
       None if can_v is None else int(can_v > 0.5),
       gear_v,
       driving,
+      none_if_nan(lead_one_prob_i[i]),
+      none_if_nan(lead_one_v_i[i]),
+      None if none_if_nan(lead_one_present_i[i]) is None else int(lead_one_present_i[i] > 0.5),
+      none_if_nan(lead_two_prob_i[i]),
+      none_if_nan(lead_two_v_i[i]),
+      None if none_if_nan(lead_two_present_i[i]) is None else int(lead_two_present_i[i] > 0.5),
     ))
 
   result["rows"] = rows
@@ -468,6 +510,16 @@ def consistent_offset(offsets: list[float]) -> float | None:
   return float(np.median(offsets))
 
 
+SAMPLE_COLUMNS = (
+  ("lead_one_prob", "REAL"),
+  ("lead_one_v", "REAL"),
+  ("lead_one_present", "INTEGER"),
+  ("lead_two_prob", "REAL"),
+  ("lead_two_v", "REAL"),
+  ("lead_two_present", "INTEGER"),
+)
+
+
 def init_db(db_path: Path, overwrite: bool) -> sqlite3.Connection:
   db_path.parent.mkdir(parents=True, exist_ok=True)
   if overwrite and db_path.exists():
@@ -476,6 +528,10 @@ def init_db(db_path: Path, overwrite: bool) -> sqlite3.Connection:
   conn.execute("PRAGMA journal_mode=WAL")
   conn.execute("PRAGMA synchronous=NORMAL")
   conn.executescript(SCHEMA)
+  existing = {row[1] for row in conn.execute("PRAGMA table_info(samples)")}
+  for name, col_type in SAMPLE_COLUMNS:
+    if name not in existing:
+      conn.execute(f"ALTER TABLE samples ADD COLUMN {name} {col_type}")
   return conn
 
 
@@ -504,8 +560,9 @@ def insert_result(conn: sqlite3.Connection, result: dict) -> None:
         v_ego, curvature, bearing_deg, latitude, longitude, altitude,
         gps_accuracy, gps_horizontal_accuracy, gps_vertical_accuracy,
         gps_has_fix, gps_speed, gps_source, v_cruise, can_valid, gear_shifter,
-        driving_valid
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        driving_valid, lead_one_prob, lead_one_v, lead_one_present,
+        lead_two_prob, lead_two_v, lead_two_present
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       """,
       rows,
     )
