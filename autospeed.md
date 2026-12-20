@@ -7,6 +7,8 @@
  - vehicle bearing
  - gps location → latitdue, longitude, altitude, accuracy
  - carState/vCruise
+ - both lead vehicle probalilities
+ - both lead vehicle speed estimated speeds
 
 ## preconditions
 
@@ -15,4 +17,4 @@
 
 # thoughts
 
- - autospeed needs to depend on trave direction
+ - autospeed needs to depend on travel direction
