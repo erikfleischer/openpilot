@@ -36,3 +36,11 @@
 # thoughts
 
  - autospeed needs to depend on travel direction
+
+
+# next steps
+
+ - rebase on current master
+ - bring back mpc based cruise control as in mpc-lead-trajectory-rebased
+ - switch opendbc to fix-low-decel branch
+ - create cruise speed limit output based on auto speed database which can be used as input to mpc based speed control
