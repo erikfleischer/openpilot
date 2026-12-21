@@ -21,6 +21,8 @@ KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
+# Show vCruiseLimited while it is at least this far under the current speed.
+V_CRUISE_LIMITED_TOLERANCE_KPH = 3.0
 WHEEL_SIZE = 52
 WHEEL_WHITE = rl.Color(255, 255, 255, 255)
 WHEEL_GREEN = rl.Color(0, 255, 64, 255)
@@ -40,6 +42,7 @@ class FontSizes:
 class Colors:
   WHITE = rl.WHITE
   WHITE_TRANSLUCENT = rl.Color(255, 255, 255, 200)
+  LIGHT_BLUE = rl.Color(153, 204, 255, 255)
 
 
 FONT_SIZES = FontSizes()
@@ -71,7 +74,8 @@ def _text_shadow(font: rl.Font, text: str, size: int, clip: rl.Rectangle) -> np.
   return np.ascontiguousarray(np.rint(255 * shadow), dtype=np.uint8)
 
 
-def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: float, clip: rl.Rectangle) -> None:
+def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: float, clip: rl.Rectangle,
+               color: rl.Color | None = None) -> None:
   key = (font.texture.id, text, size)
   if key not in _text_shadows:
     _text_shadows[key] = _text_shadow(font, text, size, clip)
@@ -80,7 +84,8 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
   rl.cpu.target_raylib()
   rl.cpu.blit(shadow, w, h, w, True, rl.Rectangle(0, 0, w, h), rl.Rectangle(pos.x - SHADOW_PAD, pos.y - SHADOW_PAD + SHADOW_OFFSET, w, h),
               rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * SHADOW_ALPHA * alpha)), True)
-  rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
+  text_color = color if color is not None else rl.WHITE
+  rl.draw_text_ex(font, text, pos, size, 0, rl.Color(text_color.r, text_color.g, text_color.b, int(255 * 0.9 * alpha)))
 
 
 class HudRenderer(Widget):
@@ -90,6 +95,8 @@ class HudRenderer(Widget):
     self.is_cruise_set: bool = False
     self.is_cruise_available: bool = True
     self.set_speed: float = SET_SPEED_NA
+    self._cruise_limited: bool = False
+    self._v_cruise_limited_kph: float = 0.0
     self._set_speed_changed_time: float = 0
     self._personality = ''
     self._show_personality = False
@@ -149,6 +156,8 @@ class HudRenderer(Widget):
     if not ui_state.received_since_started("carState"):
       self.is_cruise_set = False
       self.set_speed = SET_SPEED_NA
+      self._cruise_limited = False
+      self._v_cruise_limited_kph = 0.0
       self.speed = 0.0
       return
 
@@ -173,6 +182,22 @@ class HudRenderer(Widget):
     v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
+    self._update_cruise_limited(sm, v_ego)
+
+  def _update_cruise_limited(self, sm, v_ego: float) -> None:
+    """Show vCruiseLimited while it is below the current speed by the tolerance."""
+    self._cruise_limited = False
+    self._v_cruise_limited_kph = 0.0
+    if not self.is_cruise_set or not ui_state.has_longitudinal_control:
+      return
+    if not sm.alive['longitudinalMpcObstacles'] or not sm.valid['longitudinalMpcObstacles']:
+      return
+
+    v_limited_kph = sm['longitudinalMpcObstacles'].vCruiseLimited * CV.MS_TO_KPH
+    v_ego_kph = v_ego * CV.MS_TO_KPH
+    if v_limited_kph > 1.0 and v_limited_kph < v_ego_kph - V_CRUISE_LIMITED_TOLERANCE_KPH:
+      self._cruise_limited = True
+      self._v_cruise_limited_kph = v_limited_kph
 
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
@@ -237,8 +262,9 @@ class HudRenderer(Widget):
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""
     visible = 0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE and self._can_draw_top_icons
+    show_limited = self._cruise_limited and self._can_draw_top_icons and self._engaged
     engaged = 1 - self._status.weight(UIStatus.DISENGAGED)
-    alpha = self._set_speed_alpha_filter.update(visible and not self._show_personality) * engaged
+    alpha = self._set_speed_alpha_filter.update((visible or show_limited) and not self._show_personality) * engaged
     personality_alpha = self._personality_alpha_filter.update(visible and self._show_personality)
     self._set_speed_alpha = max(alpha, personality_alpha)
 
@@ -251,12 +277,13 @@ class HudRenderer(Widget):
     x = rect.x
     y = rect.y
 
-    set_speed = self.set_speed
+    set_speed = self._v_cruise_limited_kph if self._cruise_limited else self.set_speed
     if self.is_cruise_set and not ui_state.is_metric:
       set_speed *= KM_TO_MILE
 
     set_speed_text = CRUISE_DISABLED_CHAR if not self.is_cruise_set else str(round(set_speed))
-    _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect)
+    speed_color = COLORS.LIGHT_BLUE if self._cruise_limited else None
+    _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect, speed_color)
     _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha, rect)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:

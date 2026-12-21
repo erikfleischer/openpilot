@@ -8,6 +8,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
 from openpilot.selfdrive.modeld.constants import index_function, ModelConstants
+from openpilot.selfdrive.controls.lib.drive_helpers import MIN_SPEED
 from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU
 
 if __name__ == '__main__':  # generating code
@@ -23,7 +24,8 @@ EXPORT_DIR = os.path.join(LONG_MPC_DIR, "c_generated_code")
 JSON_FILE = os.path.join(LONG_MPC_DIR, "acados_ocp_long.json")
 
 LongitudinalPlanSource = log.LongitudinalPlan.LongitudinalPlanSource
-MPC_SOURCES = (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1)
+MPC_SOURCES = (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.cruise)
+MODEL_T_IDXS = np.array(ModelConstants.T_IDXS)
 
 X_DIM = 3
 PARAM_DIM = 6
@@ -54,6 +56,8 @@ FCW_IDXS = T_IDXS < 5.0
 T_DIFFS = np.diff(T_IDXS, prepend=[0.])
 COMFORT_BRAKE = 2.5
 STOP_DISTANCE = 6.0
+CRUISE_MIN_ACCEL = -1.0
+CRUISE_MAX_ACCEL = 1.4
 MIN_X_LEAD_FACTOR = 0.5
 
 # model/radar fusion
@@ -80,6 +84,84 @@ def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard):
     return 1.25
   else:
     raise NotImplementedError("Longitudinal personality not supported")
+
+def get_A_max_from_personality(personality=log.LongitudinalPersonality.standard):
+  if personality==log.LongitudinalPersonality.relaxed:
+    return 1.25
+  elif personality==log.LongitudinalPersonality.standard:
+    return 1.50
+  elif personality==log.LongitudinalPersonality.aggressive:
+    return 1.75
+  else:
+    raise NotImplementedError("Longitudinal personality not supported")
+
+# Comfort total accel by personality, hard-capped by ISO 11270 (3.0 m/s^2)
+ISO_LATERAL_ACCEL = 3.0
+KAPPA_EPS = 1e-6
+# Extra look-ahead so the cruise set-point leads vEgo tracking lag
+CURVATURE_LIMIT_LEAD_TIME = 1.0
+
+def get_A_TOTAL_max_from_personality(personality=log.LongitudinalPersonality.standard):
+  if personality == log.LongitudinalPersonality.relaxed:
+    a_total = 2.0
+  elif personality == log.LongitudinalPersonality.standard:
+    a_total = 2.25
+  elif personality == log.LongitudinalPersonality.aggressive:
+    a_total = 2.5
+  else:
+    raise NotImplementedError("Longitudinal personality not supported")
+  return min(a_total, ISO_LATERAL_ACCEL)
+
+def get_cruise_min_accel_factor(personality=log.LongitudinalPersonality.standard):
+  if personality == log.LongitudinalPersonality.relaxed:
+    return 0.5
+  elif personality == log.LongitudinalPersonality.standard:
+    return 0.75
+  elif personality == log.LongitudinalPersonality.aggressive:
+    return 1.0
+  else:
+    raise NotImplementedError("Longitudinal personality not supported")
+
+def curvature_from_model(velocity_x, yaw_rate, t_model=MODEL_T_IDXS, t_mpc=T_IDXS):
+  """Bicycle-model curvature κ = |ψ̇| / max(|v_x|, MIN_SPEED), interpolated to MPC times."""
+  velocity_x = np.asarray(velocity_x, dtype=np.float64)
+  yaw_rate = np.asarray(yaw_rate, dtype=np.float64)
+  if len(velocity_x) != ModelConstants.IDX_N or len(yaw_rate) != ModelConstants.IDX_N:
+    return np.zeros_like(t_mpc, dtype=np.float64)
+
+  v = np.maximum(np.abs(velocity_x), MIN_SPEED)
+  kappa_model = np.abs(yaw_rate) / v
+  kappa = np.interp(t_mpc, t_model, kappa_model)
+  return np.nan_to_num(kappa, nan=0.0, posinf=0.0, neginf=0.0)
+
+def speed_limit_from_curvature(kappa, a_lat_max):
+  kappa = np.maximum(np.abs(np.asarray(kappa, dtype=np.float64)), KAPPA_EPS)
+  # a_lat = v^2 * kappa
+  return np.sqrt(a_lat_max / kappa)
+
+def apply_curvature_speed_limit(v_cruise_clipped, modelV2, personality=log.LongitudinalPersonality.standard):
+  """Tighten cruise speed profile using predicted modelV2 yaw rate / velocity."""
+  if modelV2 is None or (len(modelV2.velocity.x) != ModelConstants.IDX_N or
+      len(modelV2.orientationRate.z) != ModelConstants.IDX_N):
+    return v_cruise_clipped
+
+  a_total_max = get_A_TOTAL_max_from_personality(personality)
+  kappa = curvature_from_model(modelV2.velocity.x, modelV2.orientationRate.z)
+  cruise_min_accel = CRUISE_MIN_ACCEL * get_cruise_min_accel_factor(personality)
+
+  v_lim = speed_limit_from_curvature(kappa, a_total_max)
+
+  # Reduce lateral budget by this profile's braking so total accel stays within a_total_max
+  a_long = np.zeros_like(v_lim)
+  a_long[:-1] = (v_lim[1:] - v_lim[:-1]) / T_DIFFS[1:]
+  a_brake = np.clip(a_long, cruise_min_accel, 0.0)
+  a_lat_allowed = np.sqrt(np.maximum(a_total_max**2 - a_brake**2, 0.0))
+  v_lim = np.minimum(v_lim, speed_limit_from_curvature(kappa, a_lat_allowed))
+
+  # Additional time shift: vEgo lags the set-point, so apply future limits earlier
+  v_lim = np.minimum(v_lim, np.interp(T_IDXS + CURVATURE_LIMIT_LEAD_TIME, T_IDXS, v_lim))
+
+  return np.minimum(v_cruise_clipped, v_lim)
 
 def get_stopped_equivalence_factor(v_lead, brake=COMFORT_BRAKE):
   return (v_lead**2) / (2 * brake)
@@ -246,6 +328,9 @@ class LongitudinalMpc:
     # timers
     self.solve_time = 0.0
     self.x0 = np.zeros(X_DIM)
+    self.lead_xv_0 = np.zeros((N+1, 2))
+    self.lead_xv_1 = np.zeros((N+1, 2))
+    self.cruise_xv = np.zeros((N+1, 2))
     self.set_weights()
 
   def set_cost_weights(self, cost_weights, constraint_cost_weights):
@@ -330,11 +415,14 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard):
+  def update(self, v_cruise, modelV2, radarstate, personality=log.LongitudinalPersonality.standard):
     t_follow = get_T_FOLLOW(personality)
+    v_ego = self.x0[1]
 
     lead_xv_0 = self.process_lead(modelV2.leadsV3[0] if modelV2 is not None else None, radarstate.leadOne)
     lead_xv_1 = self.process_lead(modelV2.leadsV3[1] if modelV2 is not None else None, radarstate.leadTwo)
+    self.lead_xv_0 = lead_xv_0
+    self.lead_xv_1 = lead_xv_1
 
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
@@ -342,7 +430,17 @@ class LongitudinalMpc:
     lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
     lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
 
-    x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
+    # Fake an obstacle for cruise, this ensures smooth acceleration to set speed
+    # when the leads are no factor.
+    v_lower = v_ego + (T_IDXS * CRUISE_MIN_ACCEL * 1.05)
+    # TODO does this make sense when max_a is negative?
+    v_upper = v_ego + (T_IDXS * CRUISE_MAX_ACCEL * 1.05)
+    v_cruise_clipped = np.clip(v_cruise * np.ones(N+1), v_lower, v_upper)
+    v_cruise_limited = apply_curvature_speed_limit(v_cruise_clipped, modelV2, personality)
+    cruise_obstacle = np.cumsum(T_DIFFS * v_cruise_limited) + get_safe_obstacle_distance(v_cruise_limited, t_follow)
+    self.cruise_xv = np.column_stack((cruise_obstacle, v_cruise_limited))
+
+    x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle, cruise_obstacle])
     self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]
 
     self.yref[:,:] = 0.0
@@ -351,7 +449,7 @@ class LongitudinalMpc:
     self.solver.set(N, "yref", self.yref[N][:COST_E_DIM])
 
     self.params[:,0] = ACCEL_MIN
-    self.params[:,1] = ACCEL_MAX
+    self.params[:,1] = np.min([ACCEL_MAX, get_A_max_from_personality(personality)])
     self.params[:,2] = np.min(x_obstacles, axis=1)
     self.params[:,3] = np.copy(self.a_prev)
     self.params[:,4] = t_follow

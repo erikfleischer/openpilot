@@ -99,8 +99,9 @@ class Maneuver:
       'modelV2': model,
       'carState': car.CarState(vEgo=v_ego, standstill=v_ego < 0.01, vCruise=float(self.v_cruise[i] * CV.MS_TO_KPH)),
       'controlsState': log.ControlsState(longControlState=LongCtrlState.pid if self.enabled else LongCtrlState.off, forceDecel=self.force_decel),
-      'selfdriveState': log.SelfdriveState(personality=self.personality),
+      'selfdriveState': log.SelfdriveState(personality=self.personality, enabled=self.enabled),
       'vehicleParameters': log.VehicleParameters(),
+      'carControl': car.CarControl(),
     }
 
   def _step(self, i):
