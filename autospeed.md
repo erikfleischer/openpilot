@@ -15,6 +15,24 @@
  - carState/canValid == 1 → valid data from CAN is available
  - carState/gearShifter == drive → vehicle in state driving
 
+# road nodes
+
+ - samples are aggregated to nodes on the driven roads
+ - a sample joins a node when it is within 8 m, heading differs by at most 30 deg, and altitude differs by at most 12 m
+ - each node sits at the centroid of its samples
+ - altitude separates road levels, with enough tolerance for GPS altitude differences between visits to the same road
+ - filter out samples with low gps accuracy
+ - filter out samples with invalid can
+ - filter out samples where the car was not in drive
+ - calculations on samples at a node:
+    * number of samples
+    * quantiles: 10 %, 50 %, 90 %
+    * average
+    * maximum
+    * minimum
+ - connections between nodes use a time based distance limit: 1.5 s * average speed + node radius
+
+
 # thoughts
 
  - autospeed needs to depend on travel direction
