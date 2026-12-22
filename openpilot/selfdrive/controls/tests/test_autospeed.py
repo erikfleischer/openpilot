@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+import openpilot.cereal.messaging as messaging
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC
@@ -12,7 +13,7 @@ from openpilot.selfdrive.controls.lib.autospeed import (
   DEFAULT_BINS, T_IDXS, AutospeedLookup, bool_param_or_default, recorded_speed,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import shape_cruise_speed_limit
-from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, latest_gps_fix
+from openpilot.selfdrive.controls.lib.longitudinal_planner import GPS_SERVICES, LongitudinalPlanner, latest_gps_fix
 from openpilot.tools.autospeed.bin_autospeed_db import free_flow_mask
 
 
@@ -157,6 +158,22 @@ class TestAutospeed(OpenpilotTestCase):
     self.assertIsNone(latest_gps_fix(sm_nofix))
     self.assertIsNone(latest_gps_fix({}))
     self.assertIsNone(latest_gps_fix({"gpsLocation": Msg(52.2, acc=12.0)}))
+
+  def test_missing_gps_does_not_invalidate_planner_checks(self):
+    sm = messaging.SubMaster(
+      ['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState',
+       'vehicleParameters', *GPS_SERVICES],
+      poll='modelV2',
+      ignore_alive=list(GPS_SERVICES),
+      ignore_avg_freq=list(GPS_SERVICES),
+      ignore_valid=list(GPS_SERVICES),
+    )
+    self.assertFalse(sm.alive['gpsLocation'])
+    self.assertFalse(sm.alive['gpsLocationExternal'])
+    self.assertTrue(sm.all_checks(list(GPS_SERVICES)))
+
+    unchecked = messaging.SubMaster(list(GPS_SERVICES))
+    self.assertFalse(unchecked.all_checks())
 
   def test_autospeed_settings_default_enabled(self):
     params = Params()

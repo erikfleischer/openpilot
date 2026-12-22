@@ -24,6 +24,9 @@ A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 ALLOW_THROTTLE_THRESHOLD = 0.4
 MIN_ALLOW_THROTTLE_SPEED = 2.5
+# Devices publish one of these GPS services. Keep both readable for lookup,
+# but do not let a missing GPS stream invalidate the longitudinal plan.
+GPS_SERVICES = ("gpsLocationExternal", "gpsLocation")
 
 # Lookup table for turns
 _A_TOTAL_MAX_V = [1.7, 3.2]
@@ -35,10 +38,12 @@ def get_max_accel(v_ego):
 def latest_gps_fix(sm):
   best = None
   best_t = -1
-  for key in ("gpsLocationExternal", "gpsLocation"):
+  for key in GPS_SERVICES:
     try:
       if hasattr(sm, "alive"):
         if not sm.alive[key]:
+          continue
+        if hasattr(sm, "valid") and not sm.valid[key]:
           continue
         msg = sm[key]
         stamp = sm.logMonoTime[key]

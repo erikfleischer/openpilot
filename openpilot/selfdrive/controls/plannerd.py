@@ -4,7 +4,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
-from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.controls.lib.longitudinal_planner import GPS_SERVICES, LongitudinalPlanner
 import openpilot.cereal.messaging as messaging
 
 
@@ -20,8 +20,11 @@ def main():
   longitudinal_planner = LongitudinalPlanner(CP)
   pm = messaging.PubMaster(['longitudinalPlan', 'longitudinalMpcObstacles', 'driverAssistance'])
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState',
-                            'vehicleParameters', 'gpsLocationExternal', 'gpsLocation'],
-                           poll='modelV2')
+                            'vehicleParameters', *GPS_SERVICES],
+                           poll='modelV2',
+                           ignore_alive=list(GPS_SERVICES),
+                           ignore_avg_freq=list(GPS_SERVICES),
+                           ignore_valid=list(GPS_SERVICES))
 
   while True:
     sm.update()
