@@ -102,6 +102,8 @@ class Maneuver:
       'selfdriveState': log.SelfdriveState(personality=self.personality, enabled=self.enabled),
       'vehicleParameters': log.VehicleParameters(),
       'carControl': car.CarControl(),
+      'gpsLocationExternal': log.GpsLocationData(hasFix=False),
+      'gpsLocation': log.GpsLocationData(hasFix=False),
     }
 
   def _step(self, i):

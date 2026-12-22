@@ -6,9 +6,11 @@ import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
+from openpilot.selfdrive.controls.lib.autospeed import MAX_GPS_ACCURACY_M, AutospeedLookup, bool_param_or_default
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -29,6 +31,33 @@ _A_TOTAL_MAX_BP = [20., 40.]
 
 def get_max_accel(v_ego):
   return np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
+
+def latest_gps_fix(sm):
+  best = None
+  best_t = -1
+  for key in ("gpsLocationExternal", "gpsLocation"):
+    try:
+      if hasattr(sm, "alive"):
+        if not sm.alive[key]:
+          continue
+        msg = sm[key]
+        stamp = sm.logMonoTime[key]
+      elif key in sm:
+        msg = sm[key]
+        stamp = 0
+      else:
+        continue
+    except Exception:
+      continue
+    if not getattr(msg, "hasFix", False):
+      continue
+    accuracy = float(getattr(msg, "horizontalAccuracy", 0.0) or 0.0)
+    if accuracy > MAX_GPS_ACCURACY_M:
+      continue
+    if stamp >= best_t:
+      best_t = stamp
+      best = msg
+  return best
 
 def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
@@ -56,6 +85,10 @@ class LongitudinalPlanner:
     self.allow_throttle = True
     self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
+    self.params = Params()
+    self.autospeed = AutospeedLookup(load=False)
+    if self._autospeed_enabled():
+      self.autospeed.load()
 
     self.a_desired = init_a
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -134,13 +167,15 @@ class LongitudinalPlanner:
     if sm['controlsState'].forceDecel:
       v_cruise = 0.0
 
+    v_cruise_mpc = self._autospeed_cruise(sm, v_ego, v_cruise, personality)
+
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
-      self.mpc.update(v_cruise, sm['modelV2'], sm['radarState'], personality=personality)
+      self.mpc.update(v_cruise_mpc, sm['modelV2'], sm['radarState'], personality=personality)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-      self.mpc.update(v_cruise, None, sm['radarState'], personality=personality)
+      self.mpc.update(v_cruise_mpc, None, sm['radarState'], personality=personality)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -175,6 +210,32 @@ class LongitudinalPlanner:
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
     self.prev_accel_clip = accel_clip
+
+  def _autospeed_enabled(self):
+    return (bool_param_or_default(self.params, "AutospeedSpeedLimit") or
+            bool_param_or_default(self.params, "AutospeedCurvatureLimit"))
+
+  def _autospeed_cruise(self, sm, v_ego, v_cruise, personality):
+    use_database_speed = bool_param_or_default(self.params, "AutospeedSpeedLimit")
+    use_database_curvature = bool_param_or_default(self.params, "AutospeedCurvatureLimit")
+    if v_cruise <= 0.0 or (not use_database_speed and not use_database_curvature):
+      return v_cruise
+    self.autospeed.load()
+    if not self.autospeed.loaded:
+      return v_cruise
+    gps = latest_gps_fix(sm)
+    if gps is None:
+      return v_cruise
+    model = sm['modelV2'] if self.CP.openpilotLongitudinalControl else None
+    vector = self.autospeed.cruise_vector(
+      float(gps.latitude), float(gps.longitude), float(gps.altitude), float(gps.bearingDeg),
+      v_ego, v_cruise, model, personality,
+      use_database_speed=use_database_speed,
+      use_database_curvature=use_database_curvature,
+    )
+    if vector is None:
+      return v_cruise
+    return vector.speeds
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')

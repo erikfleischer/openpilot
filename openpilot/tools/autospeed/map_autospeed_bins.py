@@ -14,6 +14,12 @@ import sqlite3
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+  sys.path.insert(0, str(REPO_ROOT))
+
+from openpilot.selfdrive.controls.lib.autospeed import T_IDXS  # noqa: E402
+
 AUTOSPEED_DIR = Path.home() / ".comma" / "autospeed"
 DEFAULT_BINS = AUTOSPEED_DIR / "autospeed_bins.sqlite"
 DEFAULT_OUT = AUTOSPEED_DIR / "autospeed_bins_map.html"
@@ -47,8 +53,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     #map.dragging { cursor: grabbing; }
     #status { position: absolute; left: 12px; bottom: 12px; padding: 6px 8px;
       background: rgba(18, 20, 23, 0.88); border: 1px solid var(--line); color: var(--muted); }
-    #info { position: absolute; right: 12px; top: 64px; width: min(280px, calc(100% - 24px));
-      padding: 10px 12px; background: rgba(27, 31, 36, 0.94); border: 1px solid var(--line); }
+    #info { position: absolute; right: 12px; top: 64px; width: min(340px, calc(100% - 24px));
+      padding: 10px 12px; background: rgba(27, 31, 36, 0.94); border: 1px solid var(--line);
+      max-height: calc(100% - 88px); overflow: auto; }
     #info[hidden] { display: none; }
     #legend { display: flex; flex-wrap: wrap; gap: 6px 10px; }
     .swatch { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; }
@@ -63,6 +70,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="meta" id="counts"></div>
       <label><input type="checkbox" id="showBins" checked> Nodes</label>
       <label><input type="checkbox" id="showLinks" checked> Connections</label>
+      <label>vEgo <input type="number" id="vEgo" value="15" min="0" step="0.5" style="width:64px"></label>
+      <label>set cruise <input type="number" id="vCruise" value="33" min="0" step="0.5" style="width:64px"></label>
+      <label><input type="checkbox" id="dbSpeed" checked> Database speed</label>
+      <label><input type="checkbox" id="dbCurvature"> Database curvature</label>
       <div id="legend"></div>
     </header>
     <main>
@@ -85,7 +96,23 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const countsEl = document.getElementById("counts");
     const showBins = document.getElementById("showBins");
     const showLinks = document.getElementById("showLinks");
+    const vEgoEl = document.getElementById("vEgo");
+    const vCruiseEl = document.getElementById("vCruise");
+    const dbSpeedEl = document.getElementById("dbSpeed");
+    const dbCurvatureEl = document.getElementById("dbCurvature");
     const legend = document.getElementById("legend");
+    const T_IDXS = DATA.tIdxs;
+    const NODE_RADIUS_M = 8;
+    const ALT_TOL_M = 12;
+    const HEADING_TOL_DEG = 30;
+    const METERS_PER_DEG = 111320;
+    const SOURCE_COLOR = {
+      set_cruise: "#e8eaed",
+      curvature: "#7eb6ff",
+      database_curvature: "#b07aa1",
+      free_flow_max: "#f28e2b",
+      free_flow_q90: "#59a14f",
+    };
 
     countsEl.textContent = DATA.bins.length.toLocaleString() + " nodes, " +
       DATA.links.length.toLocaleString() + " connections";
@@ -100,6 +127,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const bins = DATA.bins;
     const links = DATA.links;
     let selected = -1;
+    let cruise = null;
     let dragging = false;
     let lastX = 0;
     let lastY = 0;
@@ -217,6 +245,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         }
       }
 
+      if (cruise && cruise.path.length) {
+        ctx.strokeStyle = "#f2c14e";
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        cruise.path.forEach((nodeI, idx) => {
+          const [x, y] = screenOf(nodeI);
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+
       if (selected >= 0) {
         const [x, y] = screenOf(selected);
         ctx.strokeStyle = "#ffffff";
@@ -245,14 +285,126 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       return best;
     }
 
+    function angleDiff(a, b) {
+      const delta = Math.abs(a - b) % 360;
+      return Math.min(delta, 360 - delta);
+    }
+
+    function distM(a, b) {
+      const north = (b[0] - a[0]) * METERS_PER_DEG;
+      const east = (b[1] - a[1]) * METERS_PER_DEG * Math.cos(((a[0] + b[0]) * 0.5) * Math.PI / 180);
+      return Math.hypot(east, north);
+    }
+
+    function recordedSpeed(bin) {
+      if (bin[6] > 5 && Number.isFinite(bin[8])) return [bin[8], "free_flow_q90"];
+      if (bin[6] > 3 && Number.isFinite(bin[7])) return [bin[7], "free_flow_max"];
+      return [null, null];
+    }
+
+    function walkAhead(startI, bearing, distanceM) {
+      const path = [startI];
+      const dists = [0];
+      const seen = new Set([startI]);
+      let current = startI;
+      let heading = bearing;
+      let traveled = 0;
+      while (traveled < distanceM) {
+        let best = null;
+        for (const [src, dst, dist] of DATA.links) {
+          if (src !== current || seen.has(dst)) continue;
+          const a = bins[src];
+          const b = bins[dst];
+          const east = (b[1] - a[1]) * METERS_PER_DEG * Math.cos(((a[0] + b[0]) * 0.5) * Math.PI / 180);
+          const north = (b[0] - a[0]) * METERS_PER_DEG;
+          const linkHeading = dist > 0 ? (Math.atan2(east, north) * 180 / Math.PI + 360) % 360 : heading;
+          const err = angleDiff(heading, linkHeading);
+          if (best === null || err < best.err || (err === best.err && dist < best.dist)) {
+            best = {dst, dist, err, linkHeading};
+          }
+        }
+        if (best === null) break;
+        traveled += Math.max(best.dist, 0);
+        path.push(best.dst);
+        dists.push(traveled);
+        seen.add(best.dst);
+        current = best.dst;
+        heading = bins[current][2];
+      }
+      return {path, dists};
+    }
+
+    function nodeAtDistance(path, dists, distanceM) {
+      for (let i = 0; i < path.length; i++) {
+        if (dists[i] + NODE_RADIUS_M >= distanceM) return path[i];
+      }
+      return path[path.length - 1];
+    }
+
+    function computeCruise(i) {
+      const bin = bins[i];
+      const vEgo = Math.max(0, Number(vEgoEl.value) || 0);
+      const vCruise = Math.max(0, Number(vCruiseEl.value) || 0);
+      const horizon = Math.max(vEgo, 1) * T_IDXS[T_IDXS.length - 1] + NODE_RADIUS_M;
+      const walked = walkAhead(i, bin[2], horizon);
+      const speeds = [];
+      const sources = [];
+      for (let k = 0; k < T_IDXS.length; k++) {
+        const nodeI = nodeAtDistance(walked.path, walked.dists, vEgo * T_IDXS[k]);
+        const node = bins[nodeI];
+        let speed = vCruise;
+        let source = "set_cruise";
+        const kappa = Number.isFinite(node[9]) ? Math.abs(node[9]) : 0;
+        if (dbCurvatureEl.checked && kappa > 1e-6) {
+          const vCurve = Math.sqrt(2.25 / kappa);
+          if (vCurve < speed) {
+            speed = vCurve;
+            source = "database_curvature";
+          }
+        }
+        if (dbSpeedEl.checked) {
+          const [recorded, recSource] = recordedSpeed(node);
+          if (recorded !== null && recorded < speed && recorded < vCruise) {
+            speed = recorded;
+            source = recSource;
+          }
+        }
+        speeds.push(speed);
+        sources.push(source);
+      }
+      for (let k = speeds.length - 2; k >= 0; k--) {
+        const dt = Math.max(1e-3, T_IDXS[k + 1] - T_IDXS[k]);
+        speeds[k] = Math.min(speeds[k], speeds[k + 1] + 1.0 * dt);
+      }
+      for (let k = 0; k < speeds.length; k++) {
+        const tLead = T_IDXS[k] + 1.0;
+        let later = speeds[speeds.length - 1];
+        for (let j = 0; j < T_IDXS.length; j++) {
+          if (T_IDXS[j] >= tLead) {
+            later = speeds[j];
+            break;
+          }
+        }
+        speeds[k] = Math.min(speeds[k], later, vCruise);
+      }
+      return {path: walked.path, speeds, sources, matched: bin[5]};
+    }
+
     function showInfo(i) {
       if (i < 0) {
         infoEl.hidden = true;
+        cruise = null;
         return;
       }
       const bin = bins[i];
       const outgoing = links.filter((link) => link[0] === i).length;
       const incoming = links.filter((link) => link[1] === i).length;
+      cruise = computeCruise(i);
+      const rows = cruise.speeds.map((speed, idx) =>
+        "<tr><td>" + T_IDXS[idx].toFixed(2) + " s</td><td>" + speed.toFixed(1) +
+        " m/s</td><td style='color:" + SOURCE_COLOR[cruise.sources[idx]] + "'>" +
+        cruise.sources[idx] + "</td></tr>"
+      ).join("");
       infoEl.hidden = false;
       infoEl.innerHTML =
         "<strong>Node " + bin[5] + "</strong><br>" +
@@ -261,8 +413,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         "altitude " + bin[4].toFixed(1) + " m<br>" +
         "bearing " + bin[2].toFixed(1) + "°<br>" +
         "samples " + bin[3] + "<br>" +
+        "free-flow " + bin[6] + "<br>" +
         "outgoing " + outgoing + "<br>" +
-        "incoming " + incoming;
+        "incoming " + incoming + "<br>" +
+        "matched " + cruise.matched + ", path " + cruise.path.length + " nodes<br>" +
+        "<table style='width:100%;margin-top:8px;border-collapse:collapse'>" + rows + "</table>";
     }
 
     canvas.addEventListener("mousedown", (ev) => {
@@ -308,6 +463,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     });
     showBins.addEventListener("change", draw);
     showLinks.addEventListener("change", draw);
+    vEgoEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
+    vCruiseEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
+    dbSpeedEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
+    dbCurvatureEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
     window.addEventListener("resize", resize);
 
     resize();
@@ -337,9 +496,21 @@ def load_map_data(path: Path) -> dict:
       FROM nodes
       """
     ))
+    free_rows = {
+      int(node_id): (int(n), vmax, q90)
+      for node_id, n, q90, vmax in conn.execute(
+        "SELECT node_id, n, q90, max FROM node_stats WHERE signal='v_ego_free'"
+      )
+    }
+    curve_rows = {
+      int(node_id): q50
+      for node_id, q50 in conn.execute(
+        "SELECT node_id, q50 FROM node_stats WHERE signal='curvature'"
+      )
+    }
     link_rows = list(conn.execute(
       """
-      SELECT from_node, to_node
+      SELECT from_node, to_node, distance_m
       FROM node_links
       """
     ))
@@ -353,6 +524,8 @@ def load_map_data(path: Path) -> dict:
   bins = []
   for node_id, lat, lon, alt, bearing, n_samples in bin_rows:
     index[int(node_id)] = len(bins)
+    n_free, v_max, v_q90 = free_rows.get(int(node_id), (0, None, None))
+    curvature = curve_rows.get(int(node_id))
     bins.append([
       round(float(lat), 7),
       round(float(lon), 7),
@@ -360,6 +533,10 @@ def load_map_data(path: Path) -> dict:
       int(n_samples),
       round(float(alt), 2),
       int(node_id),
+      int(n_free),
+      None if v_max is None else round(float(v_max), 3),
+      None if v_q90 is None else round(float(v_q90), 3),
+      None if curvature is None else round(abs(float(curvature)), 6),
     ])
 
   links = []
@@ -370,7 +547,7 @@ def load_map_data(path: Path) -> dict:
     if src is None or dst is None:
       missing += 1
       continue
-    links.append([src, dst])
+    links.append([src, dst, round(float(row[2]), 2)])
   if missing:
     raise RuntimeError(f"{missing} connections refer to missing nodes")
 
@@ -383,6 +560,7 @@ def load_map_data(path: Path) -> dict:
   return {
     "bins": bins,
     "links": links,
+    "tIdxs": [round(float(t), 4) for t in T_IDXS],
     "start": {"lat": start_lat, "lon": start_lon, "scale": 2_400_000},
   }
 

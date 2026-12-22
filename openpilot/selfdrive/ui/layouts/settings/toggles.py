@@ -6,6 +6,7 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.settings.initial_cruise_speed import InitialCruiseSpeedControl
+from openpilot.selfdrive.controls.lib.autospeed import bool_param_or_default
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
@@ -29,6 +30,8 @@ DESCRIPTIONS = {
   'RecordFront': tr_noop("Upload data from the cabin camera and help improve the driver monitoring algorithm."),
   "IsMetric": tr_noop("Display speed in km/h instead of mph."),
   "RecordAudio": tr_noop("Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."),
+  "AutospeedSpeedLimit": tr_noop("Limit cruise speed using recorded free-flow speeds from the autospeed database."),
+  "AutospeedCurvatureLimit": tr_noop("Limit cruise speed using recorded road curvature from the autospeed database."),
 }
 
 
@@ -81,6 +84,18 @@ class TogglesLayout(Widget):
         "metric.png",
         False,
       ),
+      "AutospeedSpeedLimit": (
+        lambda: tr("Speed Limit from Database"),
+        DESCRIPTIONS["AutospeedSpeedLimit"],
+        "speed_limit.png",
+        False,
+      ),
+      "AutospeedCurvatureLimit": (
+        lambda: tr("Speed Limit from Database Curvature"),
+        DESCRIPTIONS["AutospeedCurvatureLimit"],
+        "speed_limit.png",
+        False,
+      ),
     }
 
     self._long_personality_setting = multiple_button_item(
@@ -107,7 +122,7 @@ class TogglesLayout(Widget):
       toggle = toggle_item(
         title,
         desc,
-        self._params.get_bool(param),
+        bool_param_or_default(self._params, param) if param.startswith("Autospeed") else self._params.get_bool(param),
         callback=lambda state, p=param: self._toggle_callback(state, p),
         icon=icon,
       )
@@ -161,7 +176,8 @@ class TogglesLayout(Widget):
     # TODO: make a param control list item so we don't need to manage internal state as much here
     # refresh toggles from params to mirror external changes
     for param in self._toggle_defs:
-      self._toggles[param].action_item.set_state(self._params.get_bool(param))
+      state = bool_param_or_default(self._params, param) if param.startswith("Autospeed") else self._params.get_bool(param)
+      self._toggles[param].action_item.set_state(state)
 
     # these toggles need restart, block while engaged
     for toggle_def in self._toggle_defs:

@@ -10,6 +10,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AdbEnabled", {PERSISTENT, BOOL}},
     {"AlwaysOnDM", {PERSISTENT, BOOL}},
     {"AlwaysOnDMLock", {PERSISTENT, BOOL}},
+    {"AutospeedCurvatureLimit", {PERSISTENT, BOOL, "0"}},
+    {"AutospeedSpeedLimit", {PERSISTENT, BOOL, "1"}},
     {"ApiCache_FirehoseStats", {PERSISTENT, JSON}},
     {"AssistNowToken", {PERSISTENT, STRING}},
     {"AthenadPid", {PERSISTENT, INT}},

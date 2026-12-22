@@ -6,6 +6,7 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
+from openpilot.selfdrive.controls.lib.autospeed import bool_param_or_default
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
@@ -25,6 +26,12 @@ class DrivingLayoutMici(NavScroller):
                                  description="Warn when you drift across a detected lane line.\n" +
                                              "Only above 31 mph (50 km/h), with no turn signal.")
     always_on_dm_toggle = BigParamControl("always-on driver monitor", "AlwaysOnDM", description="Monitor the driver even when openpilot is not engaged.")
+    autospeed_speed_toggle = BigParamControl("speed limit from database", "AutospeedSpeedLimit",
+                                             description="Limit cruise speed using recorded free-flow speeds from the autospeed database.")
+    autospeed_curvature_toggle = BigParamControl("speed limit from database curvature", "AutospeedCurvatureLimit",
+                                                 description="Limit cruise speed using recorded road curvature from the autospeed database.")
+    autospeed_speed_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedSpeedLimit"))
+    autospeed_curvature_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedCurvatureLimit"))
     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback,
                                        description="Enable to use openpilot driver assistance.\n" +
                                                    "Disable to use your car's stock driver assistance.")
@@ -32,6 +39,8 @@ class DrivingLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._personality_toggle,
       self._initial_cruise_speed,
+      autospeed_speed_toggle,
+      autospeed_curvature_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -41,6 +50,8 @@ class DrivingLayoutMici(NavScroller):
     self._refresh_toggles = (
       ("IsLdwEnabled", ldw_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
+      ("AutospeedSpeedLimit", autospeed_speed_toggle),
+      ("AutospeedCurvatureLimit", autospeed_curvature_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
@@ -75,4 +86,7 @@ class DrivingLayoutMici(NavScroller):
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:
-      item.set_checked(ui_state.params.get_bool(key))
+      if key.startswith("Autospeed"):
+        item.set_checked(bool_param_or_default(ui_state.params, key))
+      else:
+        item.set_checked(ui_state.params.get_bool(key))

@@ -67,6 +67,8 @@ STAT_SIGNALS = (
   "lead_two_prob",
   "lead_two_v",
 )
+FREE_FLOW_LEAD_PROB = 0.5
+FREE_FLOW_STATS_VERSION = "v_ego_free_v1"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -260,6 +262,19 @@ def filter_samples(data: dict[str, np.ndarray], max_gps_accuracy: float) -> np.n
     & np.isfinite(data["altitude"])
     & np.isfinite(data["gps_accuracy"])
     & (data["gps_accuracy"] <= max_gps_accuracy)
+  )
+
+
+def lead_is_clear(present: np.ndarray, prob: np.ndarray) -> np.ndarray:
+  absent = present != 1
+  low_prob = ~np.isfinite(prob) | (prob <= FREE_FLOW_LEAD_PROB)
+  return absent | low_prob
+
+
+def free_flow_mask(data: dict[str, np.ndarray]) -> np.ndarray:
+  return (
+    lead_is_clear(data["lead_one_present"], data["lead_one_prob"])
+    & lead_is_clear(data["lead_two_present"], data["lead_two_prob"])
   )
 
 
@@ -584,6 +599,9 @@ def build_nodes(data: dict[str, np.ndarray], keep: np.ndarray, assignment: np.nd
     for signal in STAT_SIGNALS:
       stats = summarize(signal_values(data, signal, mask))
       stat_rows.append((node_id, signal, *stats))
+    free_mask = mask & free_flow_mask(data)
+    free_stats = summarize(data["v_ego"][free_mask])
+    stat_rows.append((node_id, "v_ego_free", *free_stats))
   return node_rows, stat_rows
 
 
@@ -768,6 +786,7 @@ def current_params(args: argparse.Namespace, fingerprint: dict[str, str]) -> dic
     "max_heading_error": str(args.max_heading_error),
     "max_bearing_delta": str(args.max_bearing_delta),
     "link_policy": LINK_POLICY,
+    "free_flow_stats": FREE_FLOW_STATS_VERSION,
   }
 
 

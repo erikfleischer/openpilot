@@ -7,10 +7,10 @@ from openpilot.cereal import log
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.drive_helpers import MIN_SPEED
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (
-  N, T_IDXS, T_DIFFS, CRUISE_MIN_ACCEL, ISO_LATERAL_ACCEL, MODEL_T_IDXS,
+  N, T_IDXS, T_DIFFS, CRUISE_MIN_ACCEL, CRUISE_MAX_ACCEL, ISO_LATERAL_ACCEL, MODEL_T_IDXS,
   CURVATURE_LIMIT_LEAD_TIME, get_A_TOTAL_max_from_personality, get_cruise_min_accel_factor,
   curvature_from_model, speed_limit_from_curvature,
-  apply_curvature_speed_limit,
+  apply_curvature_speed_limit, LongitudinalMpc,
 )
 
 
@@ -160,3 +160,26 @@ class TestCurvatureSpeedLimiter(OpenpilotTestCase):
       apply_curvature_speed_limit(v_cruise, short, log.LongitudinalPersonality.standard),
       v_cruise,
     )
+
+  def test_array_cruise_still_applies_curvature_limit(self):
+    personality = log.LongitudinalPersonality.standard
+    v_ego = 25.0
+    v_cruise = 30.0
+    kappa = 0.04
+    model = log.ModelDataV2()
+    model.velocity.x = [v_ego] * ModelConstants.IDX_N
+    model.orientationRate.z = [kappa * v_ego] * ModelConstants.IDX_N
+    model.leadsV3 = [log.ModelDataV2.LeadDataV3(), log.ModelDataV2.LeadDataV3()]
+
+    radar = log.RadarState()
+    mpc = LongitudinalMpc()
+    mpc.set_cur_state(v_ego, 0.0)
+
+    array_cruise = np.full(N + 1, v_cruise)
+    mpc.update(array_cruise, model, radar, personality=personality)
+
+    v_lower = v_ego + (T_IDXS * CRUISE_MIN_ACCEL * 1.05)
+    v_upper = v_ego + (T_IDXS * CRUISE_MAX_ACCEL * 1.05)
+    expected = apply_curvature_speed_limit(np.clip(array_cruise, v_lower, v_upper), model, personality)
+    np.testing.assert_allclose(mpc.cruise_xv[:, 1], expected, atol=1e-6)
+    self.assertTrue(np.any(mpc.cruise_xv[:, 1] < v_lower - 1e-6))

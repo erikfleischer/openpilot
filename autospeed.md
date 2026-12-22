@@ -32,6 +32,21 @@
     * minimum
  - connections between nodes use a time based distance limit: 1.5 s * average speed + node radius
 
+# integration into openpilot
+
+ - goal: construct a vector of speed limits which fits into mpc cruise control
+ - idea: construct vector of nodes ahead depending on current bearing and gps position
+ - requirements:
+   * speed limit based on curvature similar to the already curvature dependend speed limit
+   * limit total acceleration similar to curvature speed limit
+   * if more than three samples are available for a matching bearing:
+     - put maximum recorded speed into the cruise control speed vector if it lower than the
+       curvature dependend speed and the set cruise speed
+   * if more than five samples are available:
+     - put 90 % quantile of recorded speeds into the cruise control speed vector if it lower than the
+       curvature dependend speed and the set cruise speed
+- testing:
+   * extend map to allow interactive calculation and display of the cruise control speed vector
 
 # thoughts
 

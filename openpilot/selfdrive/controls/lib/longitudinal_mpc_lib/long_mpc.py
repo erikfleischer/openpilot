@@ -139,17 +139,26 @@ def speed_limit_from_curvature(kappa, a_lat_max):
   # a_lat = v^2 * kappa
   return np.sqrt(a_lat_max / kappa)
 
-def apply_curvature_speed_limit(v_cruise_clipped, modelV2, personality=log.LongitudinalPersonality.standard):
-  """Tighten cruise speed profile using predicted modelV2 yaw rate / velocity."""
+def curvature_speed_limit_profile(modelV2, personality=log.LongitudinalPersonality.standard):
+  """Unshaped curvature speed limit and kappa on the MPC horizon, or None if the model is unusable."""
   if modelV2 is None or (len(modelV2.velocity.x) != ModelConstants.IDX_N or
       len(modelV2.orientationRate.z) != ModelConstants.IDX_N):
-    return v_cruise_clipped
+    return None, None
 
   a_total_max = get_A_TOTAL_max_from_personality(personality)
   kappa = curvature_from_model(modelV2.velocity.x, modelV2.orientationRate.z)
-  cruise_min_accel = CRUISE_MIN_ACCEL * get_cruise_min_accel_factor(personality)
+  return speed_limit_from_curvature(kappa, a_total_max), kappa
 
-  v_lim = speed_limit_from_curvature(kappa, a_total_max)
+
+def shape_cruise_speed_limit(v_lim, kappa, personality=log.LongitudinalPersonality.standard):
+  """Apply total-acceleration braking limits and the curvature lead time."""
+  v_lim = np.asarray(v_lim, dtype=np.float64)
+  if kappa is None:
+    return v_lim
+
+  a_total_max = get_A_TOTAL_max_from_personality(personality)
+  cruise_min_accel = CRUISE_MIN_ACCEL * get_cruise_min_accel_factor(personality)
+  kappa = np.asarray(kappa, dtype=np.float64)
 
   # Reduce lateral budget by this profile's braking so total accel stays within a_total_max
   a_long = np.zeros_like(v_lim)
@@ -159,8 +168,15 @@ def apply_curvature_speed_limit(v_cruise_clipped, modelV2, personality=log.Longi
   v_lim = np.minimum(v_lim, speed_limit_from_curvature(kappa, a_lat_allowed))
 
   # Additional time shift: vEgo lags the set-point, so apply future limits earlier
-  v_lim = np.minimum(v_lim, np.interp(T_IDXS + CURVATURE_LIMIT_LEAD_TIME, T_IDXS, v_lim))
+  return np.minimum(v_lim, np.interp(T_IDXS + CURVATURE_LIMIT_LEAD_TIME, T_IDXS, v_lim))
 
+
+def apply_curvature_speed_limit(v_cruise_clipped, modelV2, personality=log.LongitudinalPersonality.standard):
+  """Tighten cruise speed profile using predicted modelV2 yaw rate / velocity."""
+  v_lim, kappa = curvature_speed_limit_profile(modelV2, personality)
+  if v_lim is None:
+    return v_cruise_clipped
+  v_lim = shape_cruise_speed_limit(v_lim, kappa, personality)
   return np.minimum(v_cruise_clipped, v_lim)
 
 def get_stopped_equivalence_factor(v_lead, brake=COMFORT_BRAKE):
@@ -435,7 +451,13 @@ class LongitudinalMpc:
     v_lower = v_ego + (T_IDXS * CRUISE_MIN_ACCEL * 1.05)
     # TODO does this make sense when max_a is negative?
     v_upper = v_ego + (T_IDXS * CRUISE_MAX_ACCEL * 1.05)
-    v_cruise_clipped = np.clip(v_cruise * np.ones(N+1), v_lower, v_upper)
+    v_cruise_arr = np.asarray(v_cruise, dtype=np.float64)
+    if v_cruise_arr.ndim == 0:
+      v_cruise_profile = np.full(N+1, float(v_cruise_arr))
+    else:
+      v_cruise_profile = np.asarray(v_cruise_arr, dtype=np.float64).reshape(N+1)
+    v_cruise_clipped = np.clip(v_cruise_profile, v_lower, v_upper)
+    # Apply after clipping so curvature can still limit below the cruise accel floor.
     v_cruise_limited = apply_curvature_speed_limit(v_cruise_clipped, modelV2, personality)
     cruise_obstacle = np.cumsum(T_DIFFS * v_cruise_limited) + get_safe_obstacle_distance(v_cruise_limited, t_follow)
     self.cruise_xv = np.column_stack((cruise_obstacle, v_cruise_limited))
