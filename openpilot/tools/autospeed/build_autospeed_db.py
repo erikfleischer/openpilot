@@ -7,9 +7,10 @@ that 1-second grid:
   - bearings: interpolation on the unit circle
   - discrete flags/enums: nearest sample
 
-The routes directory is read from ~/.comma/autospeed/config.json unless
---routes is given. The database is written to ~/.comma/autospeed/autospeed.sqlite
-unless --db is given.
+The routes directory is read from config.json in the default autospeed directory
+unless --routes is given: /data/autospeed on a comma device, otherwise
+~/.comma/autospeed. The database is written to autospeed.sqlite in that
+directory unless --db is given.
 """
 
 from __future__ import annotations
@@ -30,9 +31,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
   sys.path.insert(0, str(REPO_ROOT))
 
+from openpilot.selfdrive.controls.lib.autospeed import AUTOSPEED_DIR  # noqa: E402
 from openpilot.tools.lib.logreader import LogReader  # noqa: E402
 
-AUTOSPEED_DIR = Path.home() / ".comma" / "autospeed"
 DEFAULT_CONFIG = AUTOSPEED_DIR / "config.json"
 DEFAULT_DB = AUTOSPEED_DIR / "autospeed.sqlite"
 

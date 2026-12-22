@@ -7,8 +7,9 @@ import numpy as np
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params
+from openpilot.common.hardware import PC
 from openpilot.selfdrive.controls.lib.autospeed import (
-  T_IDXS, AutospeedLookup, bool_param_or_default, recorded_speed,
+  DEFAULT_BINS, T_IDXS, AutospeedLookup, bool_param_or_default, recorded_speed,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import shape_cruise_speed_limit
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, latest_gps_fix
@@ -56,6 +57,12 @@ class TestAutospeed(OpenpilotTestCase):
     self.assertEqual(recorded_speed(3, 20.0, 18.0), (None, None))
     self.assertEqual(recorded_speed(4, 20.0, 18.0), (20.0, "free_flow_max"))
     self.assertEqual(recorded_speed(6, 20.0, 18.0), (18.0, "free_flow_q90"))
+
+  def test_default_bins_path(self):
+    if PC:
+      self.assertEqual(DEFAULT_BINS, Path.home() / ".comma" / "autospeed" / "autospeed_bins.sqlite")
+    else:
+      self.assertEqual(DEFAULT_BINS, Path("/data/autospeed/autospeed_bins.sqlite"))
 
   def test_missing_database_is_inactive(self):
     lookup = AutospeedLookup(Path("/tmp/does-not-exist-autospeed-bins.sqlite"))

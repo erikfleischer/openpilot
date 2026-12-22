@@ -11,9 +11,11 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.cereal import log
+from openpilot.common.hardware import PC
 from openpilot.selfdrive.modeld.constants import index_function
 
-AUTOSPEED_DIR = Path.home() / ".comma" / "autospeed"
+# Device storage is under /data. PC keeps the existing ~/.comma location.
+AUTOSPEED_DIR = (Path.home() / ".comma" / "autospeed") if PC else Path("/data/autospeed")
 DEFAULT_BINS = AUTOSPEED_DIR / "autospeed_bins.sqlite"
 
 NODE_RADIUS_M = 8.0

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Create an interactive map of autospeed road nodes and their connections.
 
-The node database is read from ~/.comma/autospeed/autospeed_bins.sqlite unless
---bins is given. The map is written to ~/.comma/autospeed/autospeed_bins_map.html
-unless --out is given.
+The node database is read from the default autospeed directory unless --bins is
+given: /data/autospeed on a comma device, otherwise ~/.comma/autospeed. The map
+is written next to that database unless --out is given.
 """
 
 from __future__ import annotations
@@ -18,10 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
   sys.path.insert(0, str(REPO_ROOT))
 
-from openpilot.selfdrive.controls.lib.autospeed import T_IDXS  # noqa: E402
+from openpilot.selfdrive.controls.lib.autospeed import AUTOSPEED_DIR, DEFAULT_BINS, T_IDXS  # noqa: E402
 
-AUTOSPEED_DIR = Path.home() / ".comma" / "autospeed"
-DEFAULT_BINS = AUTOSPEED_DIR / "autospeed_bins.sqlite"
 DEFAULT_OUT = AUTOSPEED_DIR / "autospeed_bins_map.html"
 
 HTML_TEMPLATE = """<!DOCTYPE html>

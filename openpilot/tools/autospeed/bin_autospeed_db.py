@@ -23,10 +23,10 @@ and that connection is the closest candidate in the section.
 Observed 1 Hz transitions from the sample database are stored on the
 same links.
 
-The sample database is read from ~/.comma/autospeed/autospeed.sqlite unless
---db is given. Nodes are written to ~/.comma/autospeed/autospeed_bins.sqlite
-unless --bins is given. Re-running the script updates the nodes from the
-current sample database.
+The sample database is read from the default autospeed directory unless --db is
+given: /data/autospeed on a comma device, otherwise ~/.comma/autospeed. Nodes
+are written to autospeed_bins.sqlite in that directory unless --bins is given.
+Re-running the script updates the nodes from the current sample database.
 """
 
 from __future__ import annotations
@@ -41,9 +41,13 @@ from pathlib import Path
 
 import numpy as np
 
-AUTOSPEED_DIR = Path.home() / ".comma" / "autospeed"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+  sys.path.insert(0, str(REPO_ROOT))
+
+from openpilot.selfdrive.controls.lib.autospeed import AUTOSPEED_DIR, DEFAULT_BINS  # noqa: E402
+
 DEFAULT_DB = AUTOSPEED_DIR / "autospeed.sqlite"
-DEFAULT_BINS = AUTOSPEED_DIR / "autospeed_bins.sqlite"
 
 NODE_RADIUS_M = 8.0
 ALT_TOL_M = 12.0
