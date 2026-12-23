@@ -2,7 +2,9 @@ import math
 import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass
+from openpilot.cereal import log
 from openpilot.common.constants import CV
+from openpilot.selfdrive.controls.lib.autospeed import MAX_GPS_ACCURACY_M, AutospeedLookup, recorded_speed
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
@@ -36,6 +38,7 @@ class FontSizes:
   max_speed: int = 36
   set_speed: int = 112
   personality: int = 72
+  debug: int = 28
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ FONT_SIZES = FontSizes()
 COLORS = Colors()
 SHADOW_PAD = 3 * SHADOW_SIGMA
 _text_shadows: dict[tuple, np.ndarray] = {}
+ACCEL_SOURCE_NAMES = {v: k for k, v in log.LongitudinalPlan.LongitudinalPlanSource.schema.enumerants.items()}
 
 
 def _text_shadow(font: rl.Font, text: str, size: int, clip: rl.Rectangle) -> np.ndarray:
@@ -104,6 +108,9 @@ class HudRenderer(Widget):
     self.v_ego_cluster_seen: bool = False
     self._engaged: bool = False
     self._chestnut_fade_time: float = 0
+    self._accel_source: str = "--"
+    self._recorded_speed_text: str = "--"
+    self._autospeed: AutospeedLookup | None = None
 
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
@@ -159,6 +166,7 @@ class HudRenderer(Widget):
       self._cruise_limited = False
       self._v_cruise_limited_kph = 0.0
       self.speed = 0.0
+      self._update_debug_info(sm)
       return
 
     car_state = sm['carState']
@@ -183,6 +191,7 @@ class HudRenderer(Widget):
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
     self._update_cruise_limited(sm, v_ego)
+    self._update_debug_info(sm)
 
   def _update_cruise_limited(self, sm, v_ego: float) -> None:
     """Show vCruiseLimited while it is below the current speed by the tolerance."""
@@ -199,6 +208,57 @@ class HudRenderer(Widget):
       self._cruise_limited = True
       self._v_cruise_limited_kph = v_limited_kph
 
+  def _update_debug_info(self, sm) -> None:
+    if ui_state.received_since_started("longitudinalPlan"):
+      source = int(sm['longitudinalPlan'].longitudinalPlanSource)
+      self._accel_source = ACCEL_SOURCE_NAMES.get(source, str(source))
+    else:
+      self._accel_source = "--"
+
+    recorded = self._recorded_speed_at_location(sm)
+    if recorded is None:
+      self._recorded_speed_text = "--"
+      return
+    conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
+    unit = "km/h" if ui_state.is_metric else "mph"
+    self._recorded_speed_text = f"{round(recorded * conversion)} {unit}"
+
+  def _recorded_speed_at_location(self, sm) -> float | None:
+    gps = self._latest_gps_fix(sm)
+    if gps is None:
+      return None
+    if self._autospeed is None:
+      self._autospeed = AutospeedLookup(load=False)
+    self._autospeed.load()
+    if not self._autospeed.loaded:
+      return None
+    node = self._autospeed.match_node(
+      float(gps.latitude), float(gps.longitude), float(gps.altitude), float(gps.bearingDeg),
+    )
+    if node is None:
+      return None
+    speed, _ = recorded_speed(node.n_free, node.v_free_max, node.v_free_q90)
+    return speed
+
+  @staticmethod
+  def _latest_gps_fix(sm):
+    best = None
+    best_t = -1
+    for key in ("gpsLocationExternal", "gpsLocation"):
+      if not sm.alive[key] or not sm.valid[key]:
+        continue
+      msg = sm[key]
+      if not getattr(msg, "hasFix", False):
+        continue
+      accuracy = float(getattr(msg, "horizontalAccuracy", 0.0) or 0.0)
+      if accuracy > MAX_GPS_ACCURACY_M:
+        continue
+      stamp = sm.logMonoTime[key]
+      if stamp >= best_t:
+        best_t = stamp
+        best = msg
+    return best
+
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
 
@@ -207,6 +267,7 @@ class HudRenderer(Widget):
     if self.is_cruise_set:
       self._draw_set_speed(rect)
 
+    self._draw_debug_info(rect)
     self._draw_model_source(rect)
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
@@ -285,6 +346,13 @@ class HudRenderer(Widget):
     speed_color = COLORS.LIGHT_BLUE if self._cruise_limited else None
     _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect, speed_color)
     _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha, rect)
+
+  def _draw_debug_info(self, rect: rl.Rectangle) -> None:
+    y = rect.y + 8
+    if self._set_speed_alpha > 1e-2:
+      y = rect.y + FONT_SIZES.set_speed + FONT_SIZES.max_speed + 8
+    _draw_text(self._font_semi_bold, f"accel {self._accel_source}", rl.Vector2(rect.x + 12, y), FONT_SIZES.debug, 1.0, rect)
+    _draw_text(self._font_semi_bold, f"rec {self._recorded_speed_text}", rl.Vector2(rect.x + 12, y + FONT_SIZES.debug + 4), FONT_SIZES.debug, 1.0, rect)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
