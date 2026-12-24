@@ -23,6 +23,8 @@ KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
+# Left inset of the max-speed number. The debug lines use the same inset.
+MAX_SPEED_LEFT = 17
 # Show vCruiseLimited while it is at least this far under the current speed.
 V_CRUISE_LIMITED_TOLERANCE_KPH = 3.0
 WHEEL_SIZE = 52
@@ -345,15 +347,19 @@ class HudRenderer(Widget):
 
     set_speed_text = CRUISE_DISABLED_CHAR if not self.is_cruise_set else str(round(set_speed))
     speed_color = COLORS.LIGHT_BLUE if self._cruise_limited else None
-    _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect, speed_color)
+    _draw_text(self._font_display, set_speed_text, rl.Vector2(x + MAX_SPEED_LEFT, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect, speed_color)
     _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha, rect)
 
   def _draw_debug_info(self, rect: rl.Rectangle) -> None:
-    y = rect.y + 8
-    if self._set_speed_alpha > 1e-2:
-      y = rect.y + FONT_SIZES.set_speed + FONT_SIZES.max_speed + 8
-    _draw_text(self._font_semi_bold, f"accel {self._accel_source}", rl.Vector2(rect.x + 12, y), FONT_SIZES.debug, 1.0, rect)
-    _draw_text(self._font_semi_bold, f"rec {self._recorded_speed_text}", rl.Vector2(rect.x + 12, y + FONT_SIZES.debug + 4), FONT_SIZES.debug, 1.0, rect)
+    """Accel source and recorded speed, fixed at the bottom-left of the max-speed column."""
+    gap = 4
+    # Semi-bold glyphs start 4px left of the display-font "1" when drawn at the same x.
+    x = rect.x + MAX_SPEED_LEFT + 4
+    # Above the resting torque bar, whose center dot sits about 29px from the bottom.
+    y_rec = rect.y + rect.height - 36 - FONT_SIZES.debug
+    y_accel = y_rec - (FONT_SIZES.debug + gap)
+    _draw_text(self._font_semi_bold, f"accel {self._accel_source}", rl.Vector2(x, y_accel), FONT_SIZES.debug, 1.0, rect)
+    _draw_text(self._font_semi_bold, f"rec {self._recorded_speed_text}", rl.Vector2(x, y_rec), FONT_SIZES.debug, 1.0, rect)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
