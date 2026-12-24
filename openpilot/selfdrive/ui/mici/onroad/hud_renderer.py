@@ -210,8 +210,9 @@ class HudRenderer(Widget):
 
   def _update_debug_info(self, sm) -> None:
     if ui_state.received_since_started("longitudinalPlan"):
-      source = int(sm['longitudinalPlan'].longitudinalPlanSource)
-      self._accel_source = ACCEL_SOURCE_NAMES.get(source, str(source))
+      # longitudinalPlanSource is a capnp DynamicEnum. int() raises TypeError.
+      source = sm['longitudinalPlan'].longitudinalPlanSource
+      self._accel_source = ACCEL_SOURCE_NAMES.get(source.raw, str(source))
     else:
       self._accel_source = "--"
 
