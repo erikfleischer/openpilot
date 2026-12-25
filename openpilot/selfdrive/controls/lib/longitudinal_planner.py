@@ -27,6 +27,7 @@ MIN_ALLOW_THROTTLE_SPEED = 2.5
 # Devices publish one of these GPS services. Keep both readable for lookup,
 # but do not let a missing GPS stream invalidate the longitudinal plan.
 GPS_SERVICES = ("gpsLocationExternal", "gpsLocation")
+V_CRUISE_LIMITED_HORIZON_S = 5.0
 
 # Lookup table for turns
 _A_TOTAL_MAX_V = [1.7, 3.2]
@@ -34,6 +35,9 @@ _A_TOTAL_MAX_BP = [20., 40.]
 
 def get_max_accel(v_ego):
   return np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
+
+def v_cruise_limited_at_horizon(cruise_v, horizon_s=V_CRUISE_LIMITED_HORIZON_S):
+  return float(np.interp(horizon_s, T_IDXS_MPC, cruise_v))
 
 def latest_gps_fix(sm):
   best = None
@@ -277,5 +281,5 @@ class LongitudinalPlanner:
     obstacles.leadTrajectoryV1 = self.mpc.lead_xv_1[:, 1].tolist()
     obstacles.cruiseTrajectoryX = self.mpc.cruise_xv[:, 0].tolist()
     obstacles.cruiseTrajectoryV = self.mpc.cruise_xv[:, 1].tolist()
-    obstacles.vCruiseLimited = float(np.min(self.mpc.cruise_xv[:, 1]))
+    obstacles.vCruiseLimited = v_cruise_limited_at_horizon(self.mpc.cruise_xv[:, 1])
     pm.send('longitudinalMpcObstacles', obstacles_send)

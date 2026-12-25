@@ -13,7 +13,10 @@ from openpilot.selfdrive.controls.lib.autospeed import (
   DEFAULT_BINS, T_IDXS, AutospeedLookup, bool_param_or_default, recorded_speed,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import shape_cruise_speed_limit
-from openpilot.selfdrive.controls.lib.longitudinal_planner import GPS_SERVICES, LongitudinalPlanner, latest_gps_fix
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
+from openpilot.selfdrive.controls.lib.longitudinal_planner import (
+  GPS_SERVICES, LongitudinalPlanner, latest_gps_fix, v_cruise_limited_at_horizon,
+)
 from openpilot.tools.autospeed.bin_autospeed_db import free_flow_mask
 
 
@@ -235,6 +238,14 @@ class TestAutospeed(OpenpilotTestCase):
       self.assertIsNotNone(with_curve)
       self.assertTrue(any(src == "database_curvature" for src in with_curve.sources))
       self.assertLess(float(np.min(with_curve.speeds)), 30.0)
+
+  def test_v_cruise_limited_uses_five_second_horizon(self):
+    cruise_v = np.linspace(30.0, 10.0, len(T_IDXS_MPC))
+    limited = v_cruise_limited_at_horizon(cruise_v)
+    expected = float(np.interp(5.0, T_IDXS_MPC, cruise_v))
+    self.assertAlmostEqual(limited, expected)
+    self.assertGreater(limited, float(np.min(cruise_v)))
+    self.assertLess(limited, float(cruise_v[0]))
 
   def test_planner_skips_database_load_when_both_settings_disabled(self):
     from opendbc.car.honda.interface import CarInterface
