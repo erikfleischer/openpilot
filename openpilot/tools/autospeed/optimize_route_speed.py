@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Optimize a route speed profile for a compromise between time and energy.
+"""Optimize route speed profiles for a compromise between time and energy.
 
-The optimizer reads one route from the autospeed sample database, scores speed
-with the fitted wheel-torque and rear-loss models, and writes recommended
-speeds onto matching autospeed nodes. The route id comes from --route, or from
-optimize_route in ~/.comma/autospeed/config.json. Time budgets are measured
-against a simulated run that is optimized for time with the same speed and
-acceleration limits. By default, a node with 5 or more samples also caps the
-optimized speed at the maximum recorded vehicle speed on that node. Set
-optimize_cap_recorded_speed to false, or pass --no-cap-recorded-speed, to leave
-that cap off.
+The optimizer reads one or more routes from the autospeed sample database,
+scores speed with the fitted wheel-torque and rear-loss models, and writes
+recommended speeds onto matching autospeed nodes. Route ids come from --route,
+or from optimize_routes in ~/.comma/autospeed/config.json. A later route
+overwrites any recommendation already stored on the same node. Time budgets
+are measured against a simulated run that is optimized for time with the same
+speed and acceleration limits. By default, a node with 5 or more samples also
+caps the optimized speed at the maximum recorded vehicle speed on that node.
+Set optimize_cap_recorded_speed to false, or pass --no-cap-recorded-speed, to
+leave that cap off.
 """
 
 from __future__ import annotations
@@ -99,11 +100,27 @@ def load_config(path: Path = DEFAULT_CONFIG) -> dict:
   return data
 
 
-def config_optimize_route(config_path: Path = DEFAULT_CONFIG) -> str:
-  route = str(load_config(config_path).get("optimize_route") or "").strip()
-  if not route:
-    raise RuntimeError(f"config is missing 'optimize_route': {config_path}")
-  return route
+def normalize_route_id(route: str) -> str:
+  text = str(route or "").strip()
+  if "/" in text:
+    text = text.rsplit("/", 1)[-1].strip()
+  return text
+
+
+def config_optimize_routes(config_path: Path = DEFAULT_CONFIG) -> list[str]:
+  config = load_config(config_path)
+  raw = config.get("optimize_routes")
+  routes: list[str] = []
+  if isinstance(raw, str):
+    raw = [raw]
+  if isinstance(raw, list):
+    routes = [normalize_route_id(item) for item in raw]
+  elif config.get("optimize_route"):
+    routes = [normalize_route_id(config.get("optimize_route"))]
+  routes = [route for route in routes if route]
+  if not routes:
+    raise RuntimeError(f"config is missing 'optimize_routes': {config_path}")
+  return routes
 
 
 def config_cap_recorded_speed(config_path: Path = DEFAULT_CONFIG) -> bool:
@@ -559,6 +576,7 @@ def fill_node_recommendations(samples: dict[str, np.ndarray], path: dict[str, np
 
 def write_recommendations(bins_path: Path, route: str, pareto: str,
                           recommendations: dict[int, tuple[float, float]]) -> int:
+  route = normalize_route_id(route)
   rows = [
     (route, pareto, int(node_id), float(speed), float(distance_m))
     for node_id, (speed, distance_m) in recommendations.items()
@@ -567,6 +585,10 @@ def write_recommendations(bins_path: Path, route: str, pareto: str,
   try:
     conn.executescript(NODE_SPEED_REC_SCHEMA)
     conn.execute("DELETE FROM node_speed_rec WHERE route = ? AND pareto = ?", (route, pareto))
+    conn.executemany(
+      "DELETE FROM node_speed_rec WHERE pareto = ? AND node_id = ?",
+      [(pareto, int(node_id)) for node_id in recommendations],
+    )
     conn.executemany(
       "INSERT INTO node_speed_rec (route, pareto, node_id, v_rec_mps, distance_m) VALUES (?, ?, ?, ?, ?)",
       rows,
@@ -593,8 +615,10 @@ def summarize_case(name: str, energy_j: float, time_s: float, distance_m: float,
 
 
 def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path,
-              config_path: Path = DEFAULT_CONFIG, cap_recorded_speed: bool | None = None) -> dict:
+              config_path: Path = DEFAULT_CONFIG, cap_recorded_speed: bool | None = None,
+              write_summary: bool = True) -> dict:
   ensure_scipy()
+  route = normalize_route_id(route)
   ensure_route_data(route, sample_db, config_path)
   samples = load_route_samples(sample_db, route)
   path = resample_path(samples, PATH_STEP_M)
@@ -652,6 +676,24 @@ def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path,
     f"energy={summary['recorded']['energy_kwh']:.3f}kWh distance={distance:.1f}m",
     flush=True,
   )
+  if write_summary:
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"wrote {summary_path}", flush=True)
+  return summary
+
+
+def run_routes(sample_db: Path, bins_path: Path, routes: list[str], summary_path: Path,
+               config_path: Path = DEFAULT_CONFIG, cap_recorded_speed: bool | None = None) -> dict:
+  summaries = []
+  for index, route in enumerate(routes, start=1):
+    route = normalize_route_id(route)
+    print(f"optimizing route {index}/{len(routes)}: {route}", flush=True)
+    summaries.append(run_route(
+      sample_db, bins_path, route, summary_path, config_path,
+      cap_recorded_speed=cap_recorded_speed, write_summary=False,
+    ))
+  summary = summaries[0] if len(summaries) == 1 else {"routes": summaries}
   summary_path.parent.mkdir(parents=True, exist_ok=True)
   summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
   print(f"wrote {summary_path}", flush=True)
@@ -661,8 +703,9 @@ def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path,
 def parse_args() -> argparse.Namespace:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
-                      help="JSON config with optimize_route")
-  parser.add_argument("--route", default=None, help="route id to optimize")
+                      help="JSON config with optimize_routes")
+  parser.add_argument("--route", action="append", default=None,
+                      help="route id to optimize; repeat to optimize several routes in order")
   parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="sample SQLite database")
   parser.add_argument("--bins", type=Path, default=DEFAULT_BINS, help="node SQLite database")
   parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY, help="JSON summary path")
@@ -677,9 +720,12 @@ def main() -> int:
   args = parse_args()
   config_path = args.config.expanduser()
   try:
-    route = args.route.strip() if args.route else config_optimize_route(config_path)
-    run_route(
-      args.db.expanduser(), args.bins.expanduser(), route, args.summary.expanduser(), config_path,
+    routes = [normalize_route_id(route) for route in args.route] if args.route else config_optimize_routes(config_path)
+    routes = [route for route in routes if route]
+    if not routes:
+      raise RuntimeError("no routes to optimize")
+    run_routes(
+      args.db.expanduser(), args.bins.expanduser(), routes, args.summary.expanduser(), config_path,
       cap_recorded_speed=args.cap_recorded_speed,
     )
   except (RuntimeError, OSError, sqlite3.Error, subprocess.CalledProcessError, json.JSONDecodeError) as exc:

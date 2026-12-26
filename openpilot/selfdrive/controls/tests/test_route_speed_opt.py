@@ -14,9 +14,11 @@ from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel
 from openpilot.tools.autospeed.models import RearLossModel, WheelTorqueModel
 from openpilot.tools.autospeed.optimize_route_speed import (
   EnergyModel,
+  config_optimize_routes,
   ensure_scipy,
   fill_node_recommendations,
   match_nodes,
+  normalize_route_id,
   optimize_profile,
   path_distance_m,
   resample_path,
@@ -125,6 +127,45 @@ class TestRouteSpeedOpt(OpenpilotTestCase):
       self.assertIsNotNone(ignored)
       self.assertTrue(any(src.startswith("free_flow") for src in ignored.sources))
       self.assertFalse(any(src == "speed_rec" for src in ignored.sources))
+
+  def test_later_route_overwrites_existing_node_recommendation(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      bins = Path(tmp) / "bins.sqlite"
+      write_bins(bins)
+      write_recommendations(bins, "route-a", "plus_5", {1: (11.0, 0.0)})
+      write_recommendations(bins, "route-b", "plus_5", {1: (8.0, 4.0)})
+      conn = sqlite3.connect(bins)
+      rows = conn.execute(
+        "SELECT route, v_rec_mps FROM node_speed_rec WHERE node_id = 1 AND pareto = 'plus_5'"
+      ).fetchall()
+      conn.close()
+      self.assertEqual(len(rows), 1)
+      self.assertEqual(rows[0][0], "route-b")
+      self.assertAlmostEqual(rows[0][1], 8.0)
+
+      lookup = AutospeedLookup(bins)
+      vector = lookup.cruise_vector(
+        52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,
+        use_database_speed=True, use_database_curvature=False, use_osm_speed=False,
+        use_speed_rec=True,
+      )
+      self.assertIsNotNone(vector)
+      self.assertAlmostEqual(float(vector.speeds[0]), 8.0)
+
+  def test_config_optimize_routes_keeps_order_and_strips_dongle(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      config_path = Path(tmp) / "config.json"
+      config_path.write_text(
+        '{"optimize_routes": ['
+        '"cb6b0c36a938fefe/00000050--50697db725", '
+        '"0000004f--efa42cd206"]}',
+        encoding="utf-8",
+      )
+      self.assertEqual(
+        config_optimize_routes(config_path),
+        ["00000050--50697db725", "0000004f--efa42cd206"],
+      )
+      self.assertEqual(normalize_route_id("cb6b0c36a938fefe/00000023--5989867f00"), "00000023--5989867f00")
 
   def test_fill_writes_recommendation_for_node_skipped_by_optimizer_grid(self):
     meters_per_deg = 111_320.0
