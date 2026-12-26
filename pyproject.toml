@@ -60,6 +60,7 @@ testing = [
 
 tools = [
   "matplotlib",
+  "scipy",
 
   # LFS uploads (lfs.py pre-push)
   "hf-xet==1.7.0",

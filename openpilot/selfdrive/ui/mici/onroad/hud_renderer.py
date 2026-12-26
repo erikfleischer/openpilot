@@ -113,6 +113,7 @@ class HudRenderer(Widget):
     self._accel_source: str = "--"
     self._recorded_speed_text: str = "--"
     self._osm_speed_text: str = "--"
+    self._opt_speed_text: str = "--"
     self._autospeed: AutospeedLookup | None = None
 
     self._can_draw_top_icons = True
@@ -226,12 +227,15 @@ class HudRenderer(Widget):
     self._recorded_speed_text = "--" if recorded is None else f"{round(recorded * conversion)} {unit}"
     if node is None:
       self._osm_speed_text = "--"
-    elif node.osm_speed is not None:
-      self._osm_speed_text = f"{round(node.osm_speed * conversion)} {unit}"
-    elif node.osm_unlimited:
-      self._osm_speed_text = "unl"
+      self._opt_speed_text = "--"
     else:
-      self._osm_speed_text = "--"
+      if node.osm_speed is not None:
+        self._osm_speed_text = f"{round(node.osm_speed * conversion)} {unit}"
+      elif node.osm_unlimited:
+        self._osm_speed_text = "unl"
+      else:
+        self._osm_speed_text = "--"
+      self._opt_speed_text = "--" if node.v_rec is None else f"{round(node.v_rec * conversion)} {unit}"
 
   def _matched_node_at_location(self, sm):
     gps = self._latest_gps_fix(sm)
@@ -274,6 +278,7 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_debug_info(rect)
+    self._draw_speed_rec(rect)
     self._draw_osm_speed(rect)
     self._draw_model_source(rect)
 
@@ -372,6 +377,14 @@ class HudRenderer(Widget):
     # Confidence ball sits 10px from the right edge with a 16px radius.
     x = rect.x + rect.width - 42 - text_size.x
     y = rect.y + rect.height - 36 - FONT_SIZES.debug
+    _draw_text(self._font_semi_bold, text, rl.Vector2(x, y), FONT_SIZES.debug, 1.0, rect)
+
+  def _draw_speed_rec(self, rect: rl.Rectangle) -> None:
+    """Optimizer speed recommendation, directly above the OSM speed limit."""
+    text = f"opt {self._opt_speed_text}"
+    text_size = measure_text_cached(self._font_semi_bold, text, FONT_SIZES.debug)
+    x = rect.x + rect.width - 42 - text_size.x
+    y = rect.y + rect.height - 36 - FONT_SIZES.debug - (FONT_SIZES.debug + 4)
     _draw_text(self._font_semi_bold, text, rl.Vector2(x, y), FONT_SIZES.debug, 1.0, rect)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:

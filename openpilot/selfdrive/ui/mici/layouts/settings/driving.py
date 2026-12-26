@@ -32,9 +32,12 @@ class DrivingLayoutMici(NavScroller):
                                                  description="Limit cruise speed using recorded road curvature from the autospeed database.")
     autospeed_osm_toggle = BigParamControl("speed limit from osm", "AutospeedOsmSpeedLimit",
                                            description="Limit cruise speed using OpenStreetMap speed limits stored on the autospeed nodes.")
+    autospeed_rec_toggle = BigParamControl("speed recommendation from optimizer", "AutospeedSpeedRec",
+                                           description="Limit cruise speed using the optimizer speed recommendation stored on the autospeed nodes.")
     autospeed_speed_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedSpeedLimit"))
     autospeed_curvature_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedCurvatureLimit"))
     autospeed_osm_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedOsmSpeedLimit"))
+    autospeed_rec_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedSpeedRec"))
     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback,
                                        description="Enable to use openpilot driver assistance.\n" +
                                                    "Disable to use your car's stock driver assistance.")
@@ -45,6 +48,7 @@ class DrivingLayoutMici(NavScroller):
       autospeed_speed_toggle,
       autospeed_curvature_toggle,
       autospeed_osm_toggle,
+      autospeed_rec_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -57,6 +61,7 @@ class DrivingLayoutMici(NavScroller):
       ("AutospeedSpeedLimit", autospeed_speed_toggle),
       ("AutospeedCurvatureLimit", autospeed_curvature_toggle),
       ("AutospeedOsmSpeedLimit", autospeed_osm_toggle),
+      ("AutospeedSpeedRec", autospeed_rec_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 

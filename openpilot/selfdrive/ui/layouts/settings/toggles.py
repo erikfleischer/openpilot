@@ -33,6 +33,7 @@ DESCRIPTIONS = {
   "AutospeedSpeedLimit": tr_noop("Limit cruise speed using recorded free-flow speeds from the autospeed database."),
   "AutospeedCurvatureLimit": tr_noop("Limit cruise speed using recorded road curvature from the autospeed database."),
   "AutospeedOsmSpeedLimit": tr_noop("Limit cruise speed using OpenStreetMap speed limits stored on the autospeed nodes."),
+  "AutospeedSpeedRec": tr_noop("Limit cruise speed using the optimizer speed recommendation stored on the autospeed nodes."),
 }
 
 
@@ -100,6 +101,12 @@ class TogglesLayout(Widget):
       "AutospeedOsmSpeedLimit": (
         lambda: tr("Speed Limit from OSM"),
         DESCRIPTIONS["AutospeedOsmSpeedLimit"],
+        "speed_limit.png",
+        False,
+      ),
+      "AutospeedSpeedRec": (
+        lambda: tr("Speed Recommendation from Optimizer"),
+        DESCRIPTIONS["AutospeedSpeedRec"],
         "speed_limit.png",
         False,
       ),

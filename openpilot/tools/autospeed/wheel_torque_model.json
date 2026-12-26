@@ -1,0 +1,19 @@
+{
+  "formula": "tqWhl_Nm = m_kg * g * r_wheel_m * (c_rr + grade) + c_aero * v_mps^2 + m_kg * r_wheel_m * a_mps2",
+  "m_kg": 1900.0,
+  "g_mps2": 9.81,
+  "r_wheel_m": 0.3379736839398866,
+  "c_rr": 0.012053598543546559,
+  "c_aero": 0.09557264186716316,
+  "v_unit": "m/s",
+  "a_unit": "m/s^2",
+  "grade_definition": "elevation change per distance, dh/ds",
+  "gear_ratio": 9.0,
+  "speed_min_kmh": 5.0,
+  "accel_abs_max_mps2": 4.0,
+  "accel_window_s": 0.5,
+  "grade_half_window_m": 100.0,
+  "n_samples": 189692,
+  "rmse_Nm": 108.44162763216167,
+  "r2": 0.943518768856688
+}

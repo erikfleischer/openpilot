@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""Optimize a route speed profile for a compromise between time and energy.
+
+The optimizer reads one route from the autospeed sample database, scores speed
+with the fitted wheel-torque and rear-loss models, and writes recommended
+speeds onto matching autospeed nodes. Cruise control does not read those
+recommendations yet.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+  sys.path.insert(0, str(REPO_ROOT))
+
+from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET  # noqa: E402
+from openpilot.selfdrive.controls.lib.autospeed import (  # noqa: E402
+  AUTOSPEED_DIR, DEFAULT_BINS, OSM_SPEED_OFFSET_MS, AutospeedLookup,
+)
+from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel  # noqa: E402
+from openpilot.tools.autospeed.models import (  # noqa: E402
+  WHEEL_TORQUE_MODEL_PATH, RearLossModel, WheelTorqueModel,
+)
+from opendbc.car.interfaces import ACCEL_MIN  # noqa: E402
+
+DEFAULT_CONFIG = AUTOSPEED_DIR / "config.json"
+DEFAULT_DB = AUTOSPEED_DIR / "autospeed.sqlite"
+DEFAULT_ROUTE = "00000054--3d18c4cca3"
+DEFAULT_SUMMARY = AUTOSPEED_DIR / "route_speed_opt.json"
+DEFAULT_COMMA_USER = "comma"
+DEFAULT_COMMA_ROUTES = "/data/media/0/realdata"
+SPEED_MIN_MPS = 5.0 / 3.6
+SPEED_STEP_MPS = 0.5
+PATH_STEP_M = 20.0
+GRADE_HALF_WINDOW_M = 100.0
+RLOG_NAMES = ("rlog.zst", "rlog.bz2", "rlog")
+PARETO_CASES = (
+  ("same_time", 1.00),
+  ("plus_5", 1.05),
+  ("plus_10", 1.10),
+)
+LAMBDA_GRID = np.concatenate(([0.0], np.geomspace(1.0, 2.0e5, 24), [1.0e12]))
+
+NODE_SPEED_REC_SCHEMA = """
+CREATE TABLE IF NOT EXISTS node_speed_rec (
+  route TEXT NOT NULL,
+  pareto TEXT NOT NULL,
+  node_id INTEGER NOT NULL,
+  v_rec_mps REAL NOT NULL,
+  distance_m REAL NOT NULL,
+  PRIMARY KEY (route, pareto, node_id)
+);
+"""
+
+
+def ensure_scipy() -> None:
+  try:
+    import scipy  # noqa: F401
+    return
+  except ImportError:
+    pass
+  uv = shutil.which("uv")
+  if uv is None:
+    raise RuntimeError("scipy is missing and uv is not available to install it")
+  print("installing scipy with uv", flush=True)
+  subprocess.check_call([uv, "pip", "install", "--python", sys.executable, "scipy"])
+  import scipy  # noqa: F401
+
+
+def load_config(path: Path = DEFAULT_CONFIG) -> dict:
+  if not path.is_file():
+    return {}
+  with path.open() as f:
+    data = json.load(f)
+  if not isinstance(data, dict):
+    raise ValueError(f"config file must contain a JSON object: {path}")
+  return data
+
+
+def route_rlog_dirs(routes_dir: Path, route: str) -> list[Path]:
+  found = []
+  for segment in sorted(routes_dir.glob(f"{route}--*")):
+    if segment.is_dir() and any((segment / name).is_file() for name in RLOG_NAMES):
+      found.append(segment)
+  return found
+
+
+def route_in_sample_db(db_path: Path, route: str) -> bool:
+  if not db_path.is_file():
+    return False
+  conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+  try:
+    row = conn.execute("SELECT 1 FROM samples WHERE route = ? LIMIT 1", (route,)).fetchone()
+  except sqlite3.Error:
+    return False
+  finally:
+    conn.close()
+  return row is not None
+
+
+def pull_route_rlogs(route: str, routes_dir: Path, config: dict) -> None:
+  ip = str(config.get("comma_ip") or "").strip()
+  if not ip:
+    raise RuntimeError(f"route {route} rlogs are missing and config has no comma_ip")
+  if shutil.which("rsync") is None:
+    raise RuntimeError("rsync is required to pull rlogs from the comma")
+  user = str(config.get("comma_user") or DEFAULT_COMMA_USER).strip()
+  remote = str(config.get("comma_routes") or DEFAULT_COMMA_ROUTES).strip()
+  routes_dir.mkdir(parents=True, exist_ok=True)
+  print(f"pulling {route} rlogs from {user}@{ip}:{remote}", flush=True)
+  subprocess.check_call([
+    "rsync", "-a", "--ignore-existing",
+    "--include", f"{route}--*/",
+    "--include", f"{route}--*/rlog.zst",
+    "--include", f"{route}--*/rlog.bz2",
+    "--include", f"{route}--*/rlog",
+    "--exclude", "*",
+    f"{user}@{ip}:{remote.rstrip('/')}/",
+    f"{routes_dir}/",
+  ])
+
+
+def update_sample_db(routes_dir: Path, db_path: Path) -> None:
+  script = Path(__file__).with_name("build_autospeed_db.py")
+  print(f"updating sample database from {routes_dir}", flush=True)
+  subprocess.check_call([
+    sys.executable, str(script),
+    "--routes", str(routes_dir),
+    "--db", str(db_path),
+  ])
+
+
+def ensure_route_data(route: str, sample_db: Path, config_path: Path = DEFAULT_CONFIG) -> None:
+  config = load_config(config_path)
+  routes_value = config.get("routes")
+  routes_dir = Path(str(routes_value)).expanduser() if routes_value else None
+  have_rlogs = bool(routes_dir and route_rlog_dirs(routes_dir, route))
+  if not have_rlogs:
+    if routes_dir is None:
+      raise RuntimeError(f"route {route} rlogs are missing and config has no routes directory")
+    pull_route_rlogs(route, routes_dir, config)
+    if not route_rlog_dirs(routes_dir, route):
+      raise RuntimeError(f"failed to pull rlogs for route {route}")
+  if not route_in_sample_db(sample_db, route):
+    if routes_dir is None:
+      raise RuntimeError(f"route {route} is missing from {sample_db}")
+    update_sample_db(routes_dir, sample_db)
+    if not route_in_sample_db(sample_db, route):
+      raise RuntimeError(f"route {route} is still missing from {sample_db}")
+
+
+def load_route_samples(db_path: Path, route: str) -> dict[str, np.ndarray]:
+  conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+  try:
+    rows = list(conn.execute(
+      """
+      SELECT t_unix, v_ego, v_cruise, latitude, longitude, altitude, bearing_deg, curvature
+      FROM samples
+      WHERE route = ? AND driving_valid = 1
+        AND latitude IS NOT NULL AND longitude IS NOT NULL AND altitude IS NOT NULL
+        AND v_ego IS NOT NULL AND bearing_deg IS NOT NULL
+      ORDER BY t_unix
+      """,
+      (route,),
+    ))
+  finally:
+    conn.close()
+  if len(rows) < 2:
+    raise RuntimeError(f"route {route} has too few driving samples")
+  data = np.array(rows, dtype=float)
+  return {
+    "t_unix": data[:, 0],
+    "v_ego": np.maximum(data[:, 1], 0.0),
+    "v_cruise_kph": data[:, 2],
+    "lat": data[:, 3],
+    "lon": data[:, 4],
+    "alt": data[:, 5],
+    "bearing_deg": data[:, 6],
+    "curvature": data[:, 7],
+  }
+
+
+def path_distance_m(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+  north = np.diff(lat) * 111_320.0
+  east = np.diff(lon) * 111_320.0 * np.cos(np.radians((lat[:-1] + lat[1:]) * 0.5))
+  step = np.hypot(east, north)
+  return np.concatenate(([0.0], np.cumsum(step)))
+
+
+def resample_path(samples: dict[str, np.ndarray], step_m: float) -> dict[str, np.ndarray]:
+  from scipy.interpolate import interp1d
+
+  distance = path_distance_m(samples["lat"], samples["lon"])
+  keep = np.concatenate(([True], np.diff(distance) > 0.5))
+  distance = distance[keep]
+  if distance[-1] < step_m:
+    raise RuntimeError("route is shorter than one path step")
+  grid = np.arange(0.0, distance[-1], step_m)
+  if grid[-1] < distance[-1]:
+    grid = np.append(grid, distance[-1])
+
+  def interp(values: np.ndarray) -> np.ndarray:
+    kept = values[keep]
+    return interp1d(distance, kept, kind="linear", bounds_error=False,
+                    fill_value=(kept[0], kept[-1]))(grid)
+
+  bearing = np.unwrap(np.radians(samples["bearing_deg"][keep]))
+  bearing_grid = interp1d(distance, bearing, kind="linear", bounds_error=False,
+                          fill_value=(bearing[0], bearing[-1]))(grid)
+  path = {
+    "distance_m": grid,
+    "t_unix": interp(samples["t_unix"]),
+    "v_ego": interp(samples["v_ego"]),
+    "v_cruise_kph": interp(samples["v_cruise_kph"]),
+    "lat": interp(samples["lat"]),
+    "lon": interp(samples["lon"]),
+    "alt": interp(samples["alt"]),
+    "bearing_deg": np.degrees(bearing_grid) % 360.0,
+    "curvature": interp(samples["curvature"]),
+  }
+  path["v_ego"][0] = float(samples["v_ego"][0])
+  path["v_ego"][-1] = float(samples["v_ego"][-1])
+  return path
+
+
+def grade_from_altitude(distance_m: np.ndarray, alt_m: np.ndarray, half_window_m: float) -> np.ndarray:
+  from scipy.ndimage import uniform_filter1d
+
+  step = float(np.median(np.diff(distance_m))) if len(distance_m) > 1 else 1.0
+  window = max(3, int(round((2.0 * half_window_m) / max(step, 1.0))) | 1)
+  smooth = uniform_filter1d(alt_m, size=window, mode="nearest")
+  grade = np.gradient(smooth, distance_m)
+  return np.clip(grade, -0.25, 0.25)
+
+
+def speed_caps(path: dict[str, np.ndarray], lookup: AutospeedLookup | None) -> np.ndarray:
+  caps = np.full(path["distance_m"].shape, np.inf)
+  last = len(caps) - 1
+  for i in range(len(caps)):
+    limits = []
+    cruise_kph = float(path["v_cruise_kph"][i])
+    if math.isfinite(cruise_kph) and 1.0 < cruise_kph < float(V_CRUISE_UNSET):
+      limits.append(cruise_kph / 3.6)
+    if lookup is not None and lookup.loaded:
+      node = lookup.match_node(
+        float(path["lat"][i]), float(path["lon"][i]), float(path["alt"][i]), float(path["bearing_deg"][i]),
+      )
+      if node is not None and node.osm_speed is not None:
+        limits.append(float(node.osm_speed) + OSM_SPEED_OFFSET_MS)
+    if limits:
+      caps[i] = min(limits)
+    else:
+      caps[i] = max(float(path["v_ego"][i]), SPEED_MIN_MPS)
+    if i in (0, last):
+      caps[i] = max(caps[i], float(path["v_ego"][i]))
+    else:
+      caps[i] = max(caps[i], SPEED_MIN_MPS)
+  return caps
+
+
+class EnergyModel:
+  def __init__(self):
+    self.torque = WheelTorqueModel()
+    self.loss = RearLossModel()
+    payload = json.loads(WHEEL_TORQUE_MODEL_PATH.read_text())
+    self.gear_ratio = float(payload["gear_ratio"])
+    self.r_wheel_m = float(self.torque.r_wheel_m)
+
+  def segment(self, v0: float, v1: float, ds: float, grade: float) -> tuple[float, float]:
+    energy, dt = self.segment_arrays(
+      np.array([v0], dtype=float), np.array([v1], dtype=float), ds, np.array([grade], dtype=float),
+    )
+    return float(energy[0]), float(dt[0])
+
+  def segment_arrays(self, v0: np.ndarray, v1: np.ndarray, ds: float | np.ndarray,
+                     grade: float | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    v0 = np.maximum(np.asarray(v0, dtype=float), 0.1)
+    v1 = np.maximum(np.asarray(v1, dtype=float), 0.1)
+    ds = np.maximum(np.asarray(ds, dtype=float), 1e-3)
+    grade = np.asarray(grade, dtype=float)
+    accel = (v1 * v1 - v0 * v0) / (2.0 * ds)
+    v_mid = np.sqrt(0.5 * (v0 * v0 + v1 * v1))
+    dt = ds / v_mid
+    torque = self.torque.predict(v_mid * 3.6, np.broadcast_to(grade, v_mid.shape), accel)
+    p_mech = torque * v_mid / self.r_wheel_m
+    p_loss = self.loss.predict_vehicle(torque / self.gear_ratio)
+    return (p_mech + p_loss) * dt, dt
+
+
+def score_speed_trace(distance_m: np.ndarray, speed: np.ndarray, grade: np.ndarray,
+                      model: EnergyModel) -> tuple[float, float]:
+  ds = np.diff(distance_m)
+  energy, dt = model.segment_arrays(speed[:-1], speed[1:], ds, grade[:-1])
+  return float(np.sum(energy)), float(np.sum(dt))
+
+
+def speed_grid(v_max: float, start_speed: float, end_speed: float) -> np.ndarray:
+  top = max(v_max, SPEED_MIN_MPS, start_speed, end_speed)
+  grid = np.arange(SPEED_MIN_MPS, top + 0.5 * SPEED_STEP_MPS, SPEED_STEP_MPS)
+  extras = [start_speed, end_speed]
+  if grid.size == 0 or grid[-1] < top:
+    extras.append(top)
+  grid = np.unique(np.concatenate((grid, np.asarray(extras, dtype=float))))
+  return grid
+
+
+def nearest_speed_index(grid: np.ndarray, speed: float) -> int:
+  return int(np.argmin(np.abs(grid - speed)))
+
+
+def feasible_mask(v0: float, ds: float, cap: float, grid: np.ndarray, *, last: bool,
+                  end_speed: float) -> np.ndarray:
+  a_max = float(get_max_accel(max(v0, 0.0)))
+  v_hi = min(cap, math.sqrt(max(v0 * v0 + 2.0 * a_max * ds, 0.0)))
+  v_lo = math.sqrt(max(v0 * v0 + 2.0 * ACCEL_MIN * ds, 0.0))
+  if last:
+    reachable_end = min(max(v_hi, 0.0), max(cap, end_speed))
+    return (np.abs(grid - end_speed) <= 1e-9) & (grid >= v_lo - 1e-9) & (grid <= reachable_end + 1e-9)
+  v_lo = max(v_lo, SPEED_MIN_MPS)
+  return (grid >= v_lo - 1e-9) & (grid <= v_hi + 1e-9) & (grid + 1e-9 >= SPEED_MIN_MPS)
+
+
+def reconstruct_speeds(grid: np.ndarray, prev: np.ndarray, end_choice: int) -> np.ndarray:
+  n = prev.shape[0]
+  speeds = np.zeros(n)
+  idx = end_choice
+  for i in range(n - 1, -1, -1):
+    speeds[i] = grid[idx]
+    if i == 0:
+      break
+    idx = int(prev[i, idx])
+    if idx < 0:
+      raise RuntimeError("optimizer lost the speed path during reconstruction")
+  return speeds
+
+
+def run_dp(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray, grid: np.ndarray,
+           start_i: int, end_i: int, end_speed: float, model: EnergyModel,
+           lam: float) -> dict | None:
+  n = len(distance_m)
+  n_v = len(grid)
+  cost = np.full((n, n_v), np.inf)
+  prev = np.full((n, n_v), -1, dtype=int)
+  cost[0, start_i] = 0.0
+  for i in range(n - 1):
+    ds = float(distance_m[i + 1] - distance_m[i])
+    last = i + 1 == n - 1
+    reachable = np.flatnonzero(np.isfinite(cost[i]))
+    for j in reachable:
+      mask = feasible_mask(float(grid[j]), ds, float(caps[i + 1]), grid, last=last, end_speed=end_speed)
+      ks = np.flatnonzero(mask)
+      if ks.size == 0:
+        continue
+      energy, dt = model.segment_arrays(
+        np.full(ks.shape, grid[j]), grid[ks], ds, float(grade[i]),
+      )
+      cand = cost[i, j] + energy + lam * dt
+      better = cand < cost[i + 1, ks]
+      if np.any(better):
+        chosen = ks[better]
+        cost[i + 1, chosen] = cand[better]
+        prev[i + 1, chosen] = j
+  if np.isfinite(cost[-1, end_i]):
+    end_choice = end_i
+  else:
+    reachable = np.flatnonzero(np.isfinite(cost[-1]))
+    if reachable.size == 0:
+      return None
+    end_choice = int(reachable[np.argmin(np.abs(grid[reachable] - grid[end_i]))])
+  speeds = reconstruct_speeds(grid, prev, end_choice)
+  energy, time_s = score_speed_trace(distance_m, speeds, grade, model)
+  return {"speeds": speeds, "energy_j": energy, "time_s": time_s, "lambda": float(lam)}
+
+
+def pareto_profiles(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray,
+                    start_speed: float, end_speed: float, model: EnergyModel,
+                    recorded_time_s: float) -> dict[str, dict]:
+  grid = speed_grid(float(np.max(caps)), start_speed, end_speed)
+  start_i = nearest_speed_index(grid, start_speed)
+  end_i = nearest_speed_index(grid, end_speed)
+  profiles = []
+  for lam in LAMBDA_GRID:
+    result = run_dp(distance_m, grade, caps, grid, start_i, end_i, end_speed, model, float(lam))
+    if result is not None:
+      profiles.append(result)
+  if not profiles:
+    raise RuntimeError("optimizer found no feasible speed profile")
+  fastest = min(profiles, key=lambda item: item["time_s"])
+  chosen = {}
+  for name, factor in PARETO_CASES:
+    budget = recorded_time_s * factor
+    feasible = [item for item in profiles if item["time_s"] <= budget + 1e-6]
+    if feasible:
+      best = min(feasible, key=lambda item: item["energy_j"])
+      best = dict(best)
+      best["budget_met"] = True
+    else:
+      best = dict(fastest)
+      best["budget_met"] = False
+    best["time_budget_s"] = budget
+    chosen[name] = best
+  return chosen
+
+
+def optimize_profile(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray,
+                     start_speed: float, end_speed: float, model: EnergyModel,
+                     time_budget_s: float) -> dict:
+  profiles = pareto_profiles(distance_m, grade, caps, start_speed, end_speed, model, time_budget_s)
+  # time_budget_s is treated as the recorded-time budget for this helper.
+  result = profiles["same_time"]
+  result["budget_met"] = result["time_s"] <= time_budget_s + 1e-6
+  return result
+
+
+def match_nodes(path: dict[str, np.ndarray], lookup: AutospeedLookup) -> list[int | None]:
+  matched: list[int | None] = []
+  for i in range(len(path["distance_m"])):
+    node = lookup.match_node(
+      float(path["lat"][i]), float(path["lon"][i]), float(path["alt"][i]), float(path["bearing_deg"][i]),
+    )
+    matched.append(None if node is None else int(node.node_id))
+  return matched
+
+
+def write_recommendations(bins_path: Path, route: str, pareto: str,
+                          node_ids: list[int | None], speeds: np.ndarray,
+                          distance_m: np.ndarray) -> int:
+  rows = {}
+  for node_id, speed, dist in zip(node_ids, speeds, distance_m, strict=True):
+    if node_id is None:
+      continue
+    rows[int(node_id)] = (route, pareto, int(node_id), float(speed), float(dist))
+  conn = sqlite3.connect(bins_path)
+  try:
+    conn.executescript(NODE_SPEED_REC_SCHEMA)
+    conn.execute("DELETE FROM node_speed_rec WHERE route = ? AND pareto = ?", (route, pareto))
+    conn.executemany(
+      "INSERT INTO node_speed_rec (route, pareto, node_id, v_rec_mps, distance_m) VALUES (?, ?, ?, ?, ?)",
+      list(rows.values()),
+    )
+    conn.commit()
+  finally:
+    conn.close()
+  return len(rows)
+
+
+def summarize_case(name: str, energy_j: float, time_s: float, distance_m: float,
+                   budget_met: bool | None = None) -> dict:
+  return {
+    "name": name,
+    "time_s": time_s,
+    "distance_m": distance_m,
+    "energy_j": energy_j,
+    "energy_kwh": energy_j / 3.6e6,
+    "energy_kwh_per_100km": (energy_j / 3.6e6) / max(distance_m / 100_000.0, 1e-9),
+    "avg_speed_mps": distance_m / max(time_s, 1e-9),
+    "budget_met": budget_met,
+    "avg_power_w": energy_j / max(time_s, 1e-9),
+  }
+
+
+def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path) -> dict:
+  ensure_scipy()
+  ensure_route_data(route, sample_db)
+  samples = load_route_samples(sample_db, route)
+  path = resample_path(samples, PATH_STEP_M)
+  grade = grade_from_altitude(path["distance_m"], path["alt"], GRADE_HALF_WINDOW_M)
+  lookup = AutospeedLookup(bins_path) if bins_path.is_file() else None
+  caps = speed_caps(path, lookup)
+  model = EnergyModel()
+
+  recorded_energy, recorded_time = score_speed_trace(path["distance_m"], path["v_ego"], grade, model)
+  distance = float(path["distance_m"][-1])
+  summary = {
+    "route": route,
+    "distance_m": distance,
+    "recorded": summarize_case("recorded", recorded_energy, recorded_time, distance),
+    "pareto": [],
+  }
+
+  node_ids = match_nodes(path, lookup) if lookup is not None and lookup.loaded else [None] * len(path["distance_m"])
+  start_speed = float(path["v_ego"][0])
+  end_speed = float(path["v_ego"][-1])
+  print(
+    f"path points={len(path['distance_m'])} distance={distance:.1f}m "
+    f"recorded_model_time={recorded_time:.1f}s",
+    flush=True,
+  )
+  profiles = pareto_profiles(
+    path["distance_m"], grade, caps, start_speed, end_speed, model, recorded_time,
+  )
+  for name, _factor in PARETO_CASES:
+    result = profiles[name]
+    case = summarize_case(name, result["energy_j"], result["time_s"], distance, result["budget_met"])
+    case["time_budget_s"] = result["time_budget_s"]
+    if bins_path.is_file():
+      case["nodes_written"] = write_recommendations(
+        bins_path, route, name, node_ids, result["speeds"], path["distance_m"],
+      )
+    summary["pareto"].append(case)
+    print(
+      f"{name}: time={case['time_s']:.1f}s energy={case['energy_kwh']:.3f}kWh "
+      f"budget_met={case['budget_met']} nodes={case.get('nodes_written', 0)}",
+      flush=True,
+    )
+
+  print(
+    f"recorded: time={summary['recorded']['time_s']:.1f}s "
+    f"energy={summary['recorded']['energy_kwh']:.3f}kWh distance={distance:.1f}m",
+    flush=True,
+  )
+  summary_path.parent.mkdir(parents=True, exist_ok=True)
+  summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+  print(f"wrote {summary_path}", flush=True)
+  return summary
+
+
+def parse_args() -> argparse.Namespace:
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument("--route", default=DEFAULT_ROUTE, help="route id to optimize")
+  parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="sample SQLite database")
+  parser.add_argument("--bins", type=Path, default=DEFAULT_BINS, help="node SQLite database")
+  parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY, help="JSON summary path")
+  return parser.parse_args()
+
+
+def main() -> int:
+  args = parse_args()
+  try:
+    run_route(args.db.expanduser(), args.bins.expanduser(), args.route, args.summary.expanduser())
+  except (RuntimeError, OSError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+    print(exc, file=sys.stderr)
+    return 1
+  return 0
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())

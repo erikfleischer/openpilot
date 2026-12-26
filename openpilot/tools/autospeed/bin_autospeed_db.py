@@ -747,6 +747,8 @@ def replace_nodes(conn: sqlite3.Connection, node_rows: list[tuple], stat_rows: l
   tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
   if "node_osm" in tables:
     conn.execute("DELETE FROM node_osm")
+  if "node_speed_rec" in tables:
+    conn.execute("DELETE FROM node_speed_rec")
   conn.execute("DELETE FROM node_links")
   conn.execute("DELETE FROM node_stats")
   conn.execute("DELETE FROM nodes")

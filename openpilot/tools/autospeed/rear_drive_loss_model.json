@@ -1,0 +1,16 @@
+{
+  "formula": "P_rear_W = p_base_W + k_inv * tqMechRe_Nm^2; P_loss_W = P_rear_W + p_aux_W",
+  "p_base_W": 15.853919031442306,
+  "k_inv": 0.2553232364861395,
+  "p_aux_W": 1246.1332466383185,
+  "p_aux": "median of uBatt * (SmoothBattCurrent132 - iDcRe)",
+  "p_elec": "uBatt * iDcRe",
+  "p_mech": "tqMechRe * nAxleRe * gear_ratio * 2*pi/60",
+  "gear_ratio": 9.0,
+  "i_dc_re": "DIR_dcCableCurrentEst.ID126RearHVStatus",
+  "raster_s": 0.2,
+  "min_axle_rpm": 40.0,
+  "n_samples": 443761,
+  "rmse_W": 1988.2816262420872,
+  "r2": 0.2576548394063609
+}
