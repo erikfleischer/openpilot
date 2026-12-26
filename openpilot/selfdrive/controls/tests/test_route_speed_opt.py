@@ -5,7 +5,11 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.autospeed import AutospeedLookup
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (
+  get_A_TOTAL_max_from_personality, speed_limit_from_curvature,
+)
 from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel
 from openpilot.tools.autospeed.models import RearLossModel, WheelTorqueModel
 from openpilot.tools.autospeed.optimize_route_speed import (
@@ -13,6 +17,7 @@ from openpilot.tools.autospeed.optimize_route_speed import (
   ensure_scipy,
   optimize_profile,
   score_speed_trace,
+  speed_caps,
   write_recommendations,
 )
 
@@ -112,6 +117,25 @@ class TestRouteSpeedOpt(OpenpilotTestCase):
       self.assertIsNotNone(ignored)
       self.assertTrue(any(src.startswith("free_flow") for src in ignored.sources))
       self.assertFalse(any(src == "speed_rec" for src in ignored.sources))
+
+  def test_speed_caps_include_curvature_limit(self):
+    kappa = 0.02
+    path = {
+      "distance_m": np.array([0.0, 20.0, 40.0]),
+      "v_ego": np.array([12.0, 12.0, 12.0]),
+      "v_cruise_kph": np.array([80.0, 80.0, 80.0]),
+      "lat": np.array([52.0, 52.0, 52.0]),
+      "lon": np.array([13.0, 13.0, 13.0]),
+      "alt": np.array([40.0, 40.0, 40.0]),
+      "bearing_deg": np.array([0.0, 0.0, 0.0]),
+      "curvature": np.array([0.0, kappa, 0.0]),
+    }
+    caps = speed_caps(path, None)
+    expected = float(speed_limit_from_curvature(
+      kappa, get_A_TOTAL_max_from_personality(log.LongitudinalPersonality.standard),
+    ))
+    self.assertAlmostEqual(float(caps[1]), expected)
+    self.assertGreater(float(caps[0]), expected)
 
   def test_score_trace_positive_energy_on_flat_road(self):
     distance = np.array([0.0, 50.0, 100.0])

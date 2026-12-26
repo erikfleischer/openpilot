@@ -24,9 +24,13 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
   sys.path.insert(0, str(REPO_ROOT))
 
+from openpilot.cereal import log  # noqa: E402
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET  # noqa: E402
 from openpilot.selfdrive.controls.lib.autospeed import (  # noqa: E402
   AUTOSPEED_DIR, DEFAULT_BINS, OSM_SPEED_OFFSET_MS, AutospeedLookup,
+)
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (  # noqa: E402
+  get_A_TOTAL_max_from_personality, speed_limit_from_curvature,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel  # noqa: E402
 from openpilot.tools.autospeed.models import (  # noqa: E402
@@ -43,6 +47,7 @@ SPEED_MIN_MPS = 5.0 / 3.6
 SPEED_STEP_MPS = 0.5
 PATH_STEP_M = 20.0
 GRADE_HALF_WINDOW_M = 100.0
+A_CURVE_MAX = get_A_TOTAL_max_from_personality(log.LongitudinalPersonality.standard)
 RLOG_NAMES = ("rlog.zst", "rlog.bz2", "rlog")
 PARETO_CASES = (
   ("same_time", 1.00),
@@ -250,6 +255,12 @@ def grade_from_altitude(distance_m: np.ndarray, alt_m: np.ndarray, half_window_m
   return np.clip(grade, -0.25, 0.25)
 
 
+def curvature_speed_cap(kappa: float) -> float | None:
+  if not math.isfinite(kappa):
+    return None
+  return float(speed_limit_from_curvature(kappa, A_CURVE_MAX))
+
+
 def speed_caps(path: dict[str, np.ndarray], lookup: AutospeedLookup | None) -> np.ndarray:
   caps = np.full(path["distance_m"].shape, np.inf)
   last = len(caps) - 1
@@ -258,12 +269,19 @@ def speed_caps(path: dict[str, np.ndarray], lookup: AutospeedLookup | None) -> n
     cruise_kph = float(path["v_cruise_kph"][i])
     if math.isfinite(cruise_kph) and 1.0 < cruise_kph < float(V_CRUISE_UNSET):
       limits.append(cruise_kph / 3.6)
+    kappa = float(path["curvature"][i]) if "curvature" in path else float("nan")
+    node = None
     if lookup is not None and lookup.loaded:
       node = lookup.match_node(
         float(path["lat"][i]), float(path["lon"][i]), float(path["alt"][i]), float(path["bearing_deg"][i]),
       )
       if node is not None and node.osm_speed is not None:
         limits.append(float(node.osm_speed) + OSM_SPEED_OFFSET_MS)
+      if node is not None and node.curvature is not None and math.isfinite(node.curvature):
+        kappa = node.curvature if not math.isfinite(kappa) else max(abs(kappa), abs(node.curvature))
+    curve_cap = curvature_speed_cap(kappa)
+    if curve_cap is not None:
+      limits.append(curve_cap)
     if limits:
       caps[i] = min(limits)
     else:

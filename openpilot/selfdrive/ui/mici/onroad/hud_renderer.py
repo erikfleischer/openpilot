@@ -27,6 +27,8 @@ SET_SPEED_PERSISTENCE = 2.5  # seconds
 MAX_SPEED_LEFT = 17
 # Show vCruiseLimited while it is at least this far under the current speed.
 V_CRUISE_LIMITED_TOLERANCE_KPH = 3.0
+# Keep the last optimized speed on screen through short node gaps.
+OPT_SPEED_HOLD_S = 3.0
 WHEEL_SIZE = 52
 WHEEL_WHITE = rl.Color(255, 255, 255, 255)
 WHEEL_GREEN = rl.Color(0, 255, 64, 255)
@@ -114,6 +116,8 @@ class HudRenderer(Widget):
     self._recorded_speed_text: str = "--"
     self._osm_speed_text: str = "--"
     self._opt_speed_text: str = "--"
+    self._opt_speed_mps: float | None = None
+    self._opt_speed_seen_time: float = 0.0
     self._autospeed: AutospeedLookup | None = None
 
     self._can_draw_top_icons = True
@@ -227,15 +231,22 @@ class HudRenderer(Widget):
     self._recorded_speed_text = "--" if recorded is None else f"{round(recorded * conversion)} {unit}"
     if node is None:
       self._osm_speed_text = "--"
-      self._opt_speed_text = "--"
+    elif node.osm_speed is not None:
+      self._osm_speed_text = f"{round(node.osm_speed * conversion)} {unit}"
+    elif node.osm_unlimited:
+      self._osm_speed_text = "unl"
     else:
-      if node.osm_speed is not None:
-        self._osm_speed_text = f"{round(node.osm_speed * conversion)} {unit}"
-      elif node.osm_unlimited:
-        self._osm_speed_text = "unl"
-      else:
-        self._osm_speed_text = "--"
-      self._opt_speed_text = "--" if node.v_rec is None else f"{round(node.v_rec * conversion)} {unit}"
+      self._osm_speed_text = "--"
+    self._update_opt_speed_text(node, conversion, unit)
+
+  def _update_opt_speed_text(self, node, conversion: float, unit: str) -> None:
+    now = rl.get_time()
+    if node is not None and node.v_rec is not None:
+      self._opt_speed_mps = float(node.v_rec)
+      self._opt_speed_seen_time = now
+    elif self._opt_speed_mps is None or now - self._opt_speed_seen_time >= OPT_SPEED_HOLD_S:
+      self._opt_speed_mps = None
+    self._opt_speed_text = "--" if self._opt_speed_mps is None else f"{round(self._opt_speed_mps * conversion)} {unit}"
 
   def _matched_node_at_location(self, sm):
     gps = self._latest_gps_fix(sm)

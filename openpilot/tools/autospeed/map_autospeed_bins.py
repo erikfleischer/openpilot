@@ -73,6 +73,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <label><input type="checkbox" id="dbSpeed" checked> Database speed</label>
       <label><input type="checkbox" id="dbCurvature"> Database curvature</label>
       <label><input type="checkbox" id="osmSpeed" checked> OSM speed</label>
+      <label><input type="checkbox" id="speedRec" checked> Optimized speed</label>
       <div id="legend"></div>
     </header>
     <main>
@@ -100,6 +101,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const dbSpeedEl = document.getElementById("dbSpeed");
     const dbCurvatureEl = document.getElementById("dbCurvature");
     const osmSpeedEl = document.getElementById("osmSpeed");
+    const speedRecEl = document.getElementById("speedRec");
     const legend = document.getElementById("legend");
     const T_IDXS = DATA.tIdxs;
     const NODE_RADIUS_M = 8;
@@ -113,6 +115,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       free_flow_max: "#f28e2b",
       free_flow_q90: "#59a14f",
       osm: "#76b7b2",
+      speed_rec: "#edc948",
     };
 
     countsEl.textContent = DATA.bins.length.toLocaleString() + " nodes, " +
@@ -377,6 +380,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             source = "osm";
           }
         }
+        if (speedRecEl.checked && node[13] != null && node[13] < speed && node[13] < vCruise) {
+          speed = node[13];
+          source = "speed_rec";
+        }
         speeds.push(speed);
         sources.push(source);
       }
@@ -424,6 +431,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         "free-flow " + bin[6] + "<br>" +
         "osm limit " + (bin[11] == null ? "none" : (bin[10] == null ? "unlimited" : (bin[10] * 3.6).toFixed(0) + " km/h")) +
         (bin[11] ? " (" + bin[11] + (bin[12] ? ", " + bin[12] : "") + ")" : "") + "<br>" +
+        "optimized " + (bin[13] == null ? "none" : (bin[13] * 3.6).toFixed(0) + " km/h") + "<br>" +
         "outgoing " + outgoing + "<br>" +
         "incoming " + incoming + "<br>" +
         "matched " + cruise.matched + ", path " + cruise.path.length + " nodes<br>" +
@@ -478,6 +486,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     dbSpeedEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
     dbCurvatureEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
     osmSpeedEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
+    speedRecEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
     window.addEventListener("resize", resize);
 
     resize();
@@ -526,6 +535,7 @@ def load_map_data(path: Path) -> dict:
       """
     ))
     osm_rows = {}
+    rec_rows = {}
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "node_osm" in tables:
       osm_rows = {
@@ -534,6 +544,17 @@ def load_map_data(path: Path) -> dict:
           "SELECT node_id, maxspeed_mps, source, highway FROM node_osm"
         )
       }
+    if "node_speed_rec" in tables:
+      for node_id, v_rec in conn.execute(
+        "SELECT node_id, v_rec_mps FROM node_speed_rec WHERE pareto = 'same_time'"
+      ):
+        if v_rec is None:
+          continue
+        node_id = int(node_id)
+        speed = float(v_rec)
+        previous = rec_rows.get(node_id)
+        if previous is None or speed < previous:
+          rec_rows[node_id] = speed
   finally:
     conn.close()
 
@@ -547,6 +568,7 @@ def load_map_data(path: Path) -> dict:
     n_free, v_max, v_q90 = free_rows.get(int(node_id), (0, None, None))
     curvature = curve_rows.get(int(node_id))
     osm_speed, osm_source, osm_highway = osm_rows.get(int(node_id), (None, None, None))
+    v_rec = rec_rows.get(int(node_id))
     bins.append([
       round(float(lat), 7),
       round(float(lon), 7),
@@ -561,6 +583,7 @@ def load_map_data(path: Path) -> dict:
       None if osm_speed is None else round(float(osm_speed), 3),
       osm_source,
       osm_highway,
+      None if v_rec is None else round(float(v_rec), 3),
     ])
 
   links = []
@@ -602,7 +625,8 @@ def main() -> int:
   html = HTML_TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")))
   out_path.write_text(html, encoding="utf-8")
   print(f"wrote {out_path}")
-  print(f"nodes={len(data['bins'])} links={len(data['links'])}")
+  rec_count = sum(1 for row in data["bins"] if row[13] is not None)
+  print(f"nodes={len(data['bins'])} links={len(data['links'])} optimized={rec_count}")
   return 0
 
 
