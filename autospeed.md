@@ -48,6 +48,13 @@
 - testing:
    * extend map to allow interactive calculation and display of the cruise control speed vector
 
+
+# notes on UI
+
+ - convert the confidence ball: red → no data, yellow → data on curvature, green → speed + curvature available
+ - higher green values depending on the nummber of samples in the database
+
+
 # thoughts
 
  - autospeed needs to depend on travel direction
