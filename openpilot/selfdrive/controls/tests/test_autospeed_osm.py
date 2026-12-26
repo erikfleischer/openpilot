@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.controls.lib.autospeed import AutospeedLookup
+from openpilot.selfdrive.controls.lib.autospeed import OSM_SPEED_OFFSET_MS, AutospeedLookup
 from openpilot.tools.autospeed.enrich_autospeed_osm import (
   SegmentIndex,
   bbox_key,
@@ -178,7 +178,9 @@ class TestAutospeedOsm(OpenpilotTestCase):
       )
       self.assertIsNotNone(vector)
       self.assertTrue(any(src == "osm" for src in vector.sources))
-      self.assertLess(float(min(vector.speeds)), 30.0 / 3.6 + 1e-6)
+      self.assertAlmostEqual(OSM_SPEED_OFFSET_MS, 3.0 / 3.6)
+      self.assertLess(float(min(vector.speeds)), 30.0 / 3.6 + OSM_SPEED_OFFSET_MS + 1e-6)
+      self.assertGreater(float(min(vector.speeds)), 30.0 / 3.6)
 
       without_osm = lookup.cruise_vector(
         52.00010, 13.00000, 40.0, 0.0, 10.0, 30.0,

@@ -370,9 +370,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             source = recSource;
           }
         }
-        if (osmSpeedEl.checked && node[10] != null && node[10] < speed && node[10] < vCruise) {
-          speed = node[10];
-          source = "osm";
+        if (osmSpeedEl.checked && node[10] != null) {
+          const osmSpeed = node[10] + 3 / 3.6;
+          if (osmSpeed < speed && osmSpeed < vCruise) {
+            speed = osmSpeed;
+            source = "osm";
+          }
         }
         speeds.push(speed);
         sources.push(source);

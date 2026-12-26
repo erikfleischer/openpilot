@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.common.hardware import PC
 from openpilot.selfdrive.modeld.constants import index_function
 
@@ -23,6 +24,7 @@ ALT_TOL_M = 12.0
 HEADING_TOL_DEG = 30.0
 METERS_PER_DEG = 111_320.0
 MAX_GPS_ACCURACY_M = 10.0
+OSM_SPEED_OFFSET_MS = 3.0 * CV.KPH_TO_MS
 N_MPC = 12
 T_IDXS = np.array([index_function(idx, max_val=10.0, max_idx=N_MPC) for idx in range(N_MPC + 1)])
 HORIZON_S = float(T_IDXS[-1])
@@ -281,6 +283,8 @@ class AutospeedLookup:
           sources[i] = source
       if use_osm_speed:
         osm_speed = path_node.osm_speed
+        if osm_speed is not None:
+          osm_speed += OSM_SPEED_OFFSET_MS
         if osm_speed is not None and osm_speed < speeds[i] and osm_speed < v_cruise:
           speeds[i] = osm_speed
           sources[i] = SOURCE_OSM
