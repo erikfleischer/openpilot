@@ -4,7 +4,12 @@
 The optimizer reads one route from the autospeed sample database, scores speed
 with the fitted wheel-torque and rear-loss models, and writes recommended
 speeds onto matching autospeed nodes. The route id comes from --route, or from
-optimize_route in ~/.comma/autospeed/config.json.
+optimize_route in ~/.comma/autospeed/config.json. Time budgets are measured
+against a simulated run that is optimized for time with the same speed and
+acceleration limits. By default, a node with 5 or more samples also caps the
+optimized speed at the maximum recorded vehicle speed on that node. Set
+optimize_cap_recorded_speed to false, or pass --no-cap-recorded-speed, to leave
+that cap off.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
 from openpilot.cereal import log  # noqa: E402
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET  # noqa: E402
 from openpilot.selfdrive.controls.lib.autospeed import (  # noqa: E402
-  AUTOSPEED_DIR, DEFAULT_BINS, OSM_SPEED_OFFSET_MS, AutospeedLookup,
+  AUTOSPEED_DIR, DEFAULT_BINS, OSM_SPEED_OFFSET_MS, AutospeedLookup, displacement_m,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (  # noqa: E402
   get_A_TOTAL_max_from_personality, speed_limit_from_curvature,
@@ -46,7 +51,9 @@ DEFAULT_COMMA_ROUTES = "/data/media/0/realdata"
 SPEED_MIN_MPS = 5.0 / 3.6
 SPEED_STEP_MPS = 0.5
 PATH_STEP_M = 20.0
+FILL_STEP_M = 4.0
 GRADE_HALF_WINDOW_M = 100.0
+RECORDED_SPEED_MIN_SAMPLES = 5
 A_CURVE_MAX = get_A_TOTAL_max_from_personality(log.LongitudinalPersonality.standard)
 RLOG_NAMES = ("rlog.zst", "rlog.bz2", "rlog")
 PARETO_CASES = (
@@ -97,6 +104,15 @@ def config_optimize_route(config_path: Path = DEFAULT_CONFIG) -> str:
   if not route:
     raise RuntimeError(f"config is missing 'optimize_route': {config_path}")
   return route
+
+
+def config_cap_recorded_speed(config_path: Path = DEFAULT_CONFIG) -> bool:
+  value = load_config(config_path).get("optimize_cap_recorded_speed")
+  if value is None:
+    return True
+  if isinstance(value, str):
+    return value.strip().lower() not in ("0", "false", "no", "off")
+  return bool(value)
 
 
 def route_rlog_dirs(routes_dir: Path, route: str) -> list[Path]:
@@ -261,7 +277,16 @@ def curvature_speed_cap(kappa: float) -> float | None:
   return float(speed_limit_from_curvature(kappa, A_CURVE_MAX))
 
 
-def speed_caps(path: dict[str, np.ndarray], lookup: AutospeedLookup | None) -> np.ndarray:
+def recorded_speed_cap(node) -> float | None:
+  if node is None or node.n_samples < RECORDED_SPEED_MIN_SAMPLES:
+    return None
+  if node.v_ego_max is None or not math.isfinite(node.v_ego_max):
+    return None
+  return float(node.v_ego_max)
+
+
+def speed_caps(path: dict[str, np.ndarray], lookup: AutospeedLookup | None,
+               cap_recorded_speed: bool = True) -> np.ndarray:
   caps = np.full(path["distance_m"].shape, np.inf)
   last = len(caps) - 1
   for i in range(len(caps)):
@@ -279,6 +304,10 @@ def speed_caps(path: dict[str, np.ndarray], lookup: AutospeedLookup | None) -> n
         limits.append(float(node.osm_speed) + OSM_SPEED_OFFSET_MS)
       if node is not None and node.curvature is not None and math.isfinite(node.curvature):
         kappa = node.curvature if not math.isfinite(kappa) else max(abs(kappa), abs(node.curvature))
+      if cap_recorded_speed:
+        recorded_cap = recorded_speed_cap(node)
+        if recorded_cap is not None:
+          limits.append(recorded_cap)
     curve_cap = curvature_speed_cap(kappa)
     if curve_cap is not None:
       limits.append(curve_cap)
@@ -290,6 +319,10 @@ def speed_caps(path: dict[str, np.ndarray], lookup: AutospeedLookup | None) -> n
       caps[i] = max(caps[i], float(path["v_ego"][i]))
     else:
       caps[i] = max(caps[i], SPEED_MIN_MPS)
+      if cap_recorded_speed:
+        recorded_cap = recorded_speed_cap(node)
+        if recorded_cap is not None:
+          caps[i] = min(caps[i], recorded_cap)
   return caps
 
 
@@ -329,12 +362,15 @@ def score_speed_trace(distance_m: np.ndarray, speed: np.ndarray, grade: np.ndarr
   return float(np.sum(energy)), float(np.sum(dt))
 
 
-def speed_grid(v_max: float, start_speed: float, end_speed: float) -> np.ndarray:
+def speed_grid(v_max: float, start_speed: float, end_speed: float,
+               extra_speeds: np.ndarray | None = None) -> np.ndarray:
   top = max(v_max, SPEED_MIN_MPS, start_speed, end_speed)
   grid = np.arange(SPEED_MIN_MPS, top + 0.5 * SPEED_STEP_MPS, SPEED_STEP_MPS)
   extras = [start_speed, end_speed]
   if grid.size == 0 or grid[-1] < top:
     extras.append(top)
+  if extra_speeds is not None:
+    extras.extend(float(speed) for speed in extra_speeds)
   grid = np.unique(np.concatenate((grid, np.asarray(extras, dtype=float))))
   return grid
 
@@ -407,10 +443,33 @@ def run_dp(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray, grid: np
   return {"speeds": speeds, "energy_j": energy, "time_s": time_s, "lambda": float(lam)}
 
 
+def time_optimal_speeds(distance_m: np.ndarray, caps: np.ndarray,
+                        start_speed: float, end_speed: float) -> np.ndarray:
+  """Fastest speed trace that respects the caps and the acceleration limits."""
+  n = len(distance_m)
+  speeds = np.minimum(np.asarray(caps, dtype=float), np.inf)
+  speeds[0] = float(start_speed)
+  speeds[-1] = float(end_speed)
+  for i in range(n - 1):
+    ds = max(float(distance_m[i + 1] - distance_m[i]), 1e-3)
+    a_max = float(get_max_accel(max(float(speeds[i]), 0.0)))
+    reachable = math.sqrt(max(speeds[i] * speeds[i] + 2.0 * a_max * ds, 0.0))
+    speeds[i + 1] = min(float(speeds[i + 1]), reachable)
+  speeds[-1] = float(end_speed)
+  for i in range(n - 2, -1, -1):
+    ds = max(float(distance_m[i + 1] - distance_m[i]), 1e-3)
+    reachable = math.sqrt(max(speeds[i + 1] * speeds[i + 1] - 2.0 * ACCEL_MIN * ds, 0.0))
+    speeds[i] = min(float(speeds[i]), reachable)
+  speeds[0] = float(start_speed)
+  speeds[-1] = float(end_speed)
+  return speeds
+
+
 def pareto_profiles(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray,
                     start_speed: float, end_speed: float, model: EnergyModel,
-                    recorded_time_s: float) -> dict[str, dict]:
-  grid = speed_grid(float(np.max(caps)), start_speed, end_speed)
+                    base_time_s: float) -> dict[str, dict]:
+  fastest_speeds = time_optimal_speeds(distance_m, caps, start_speed, end_speed)
+  grid = speed_grid(float(np.max(caps)), start_speed, end_speed, fastest_speeds)
   start_i = nearest_speed_index(grid, start_speed)
   end_i = nearest_speed_index(grid, end_speed)
   profiles = []
@@ -423,7 +482,7 @@ def pareto_profiles(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray,
   fastest = min(profiles, key=lambda item: item["time_s"])
   chosen = {}
   for name, factor in PARETO_CASES:
-    budget = recorded_time_s * factor
+    budget = base_time_s * factor
     feasible = [item for item in profiles if item["time_s"] <= budget + 1e-6]
     if feasible:
       best = min(feasible, key=lambda item: item["energy_j"])
@@ -438,12 +497,13 @@ def pareto_profiles(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray,
 
 
 def optimize_profile(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray,
-                     start_speed: float, end_speed: float, model: EnergyModel,
-                     time_budget_s: float) -> dict:
-  profiles = pareto_profiles(distance_m, grade, caps, start_speed, end_speed, model, time_budget_s)
-  # time_budget_s is treated as the recorded-time budget for this helper.
+                     start_speed: float, end_speed: float, model: EnergyModel) -> dict:
+  fastest = time_optimal_speeds(distance_m, caps, start_speed, end_speed)
+  _energy, base_time_s = score_speed_trace(distance_m, fastest, grade, model)
+  profiles = pareto_profiles(distance_m, grade, caps, start_speed, end_speed, model, base_time_s)
   result = profiles["same_time"]
-  result["budget_met"] = result["time_s"] <= time_budget_s + 1e-6
+  result["budget_met"] = result["time_s"] <= base_time_s + 1e-6
+  result["time_budget_s"] = base_time_s
   return result
 
 
@@ -457,21 +517,59 @@ def match_nodes(path: dict[str, np.ndarray], lookup: AutospeedLookup) -> list[in
   return matched
 
 
+def _keep_closest_recommendation(rows: dict[int, tuple[float, float, float]], lookup: AutospeedLookup,
+                                 lat: float, lon: float, alt: float, bearing_deg: float,
+                                 speed: float, distance_m: float) -> None:
+  node = lookup.match_node(lat, lon, alt, bearing_deg)
+  if node is None:
+    return
+  _, _, dist = displacement_m(lat, lon, node.lat, node.lon)
+  previous = rows.get(int(node.node_id))
+  if previous is None or dist < previous[0]:
+    rows[int(node.node_id)] = (dist, float(speed), float(distance_m))
+
+
+def fill_node_recommendations(samples: dict[str, np.ndarray], path: dict[str, np.ndarray],
+                              speeds: np.ndarray, lookup: AutospeedLookup) -> dict[int, tuple[float, float]]:
+  """Assign an optimized speed to every node the route passes.
+
+  The optimizer grid is coarser than the node spacing, so this matches a denser
+  path and the original 1 Hz samples, then keeps the speed from the closest point.
+  """
+  rows: dict[int, tuple[float, float, float]] = {}
+  dense = resample_path(samples, FILL_STEP_M)
+  dense_speeds = np.interp(dense["distance_m"], path["distance_m"], speeds)
+  for i in range(len(dense["distance_m"])):
+    _keep_closest_recommendation(
+      rows, lookup,
+      float(dense["lat"][i]), float(dense["lon"][i]), float(dense["alt"][i]), float(dense["bearing_deg"][i]),
+      float(dense_speeds[i]), float(dense["distance_m"][i]),
+    )
+
+  sample_distance = path_distance_m(samples["lat"], samples["lon"])
+  sample_speeds = np.interp(sample_distance, path["distance_m"], speeds)
+  for i in range(len(samples["lat"])):
+    _keep_closest_recommendation(
+      rows, lookup,
+      float(samples["lat"][i]), float(samples["lon"][i]), float(samples["alt"][i]), float(samples["bearing_deg"][i]),
+      float(sample_speeds[i]), float(sample_distance[i]),
+    )
+  return {node_id: (speed, distance_m) for node_id, (_dist, speed, distance_m) in rows.items()}
+
+
 def write_recommendations(bins_path: Path, route: str, pareto: str,
-                          node_ids: list[int | None], speeds: np.ndarray,
-                          distance_m: np.ndarray) -> int:
-  rows = {}
-  for node_id, speed, dist in zip(node_ids, speeds, distance_m, strict=True):
-    if node_id is None:
-      continue
-    rows[int(node_id)] = (route, pareto, int(node_id), float(speed), float(dist))
+                          recommendations: dict[int, tuple[float, float]]) -> int:
+  rows = [
+    (route, pareto, int(node_id), float(speed), float(distance_m))
+    for node_id, (speed, distance_m) in recommendations.items()
+  ]
   conn = sqlite3.connect(bins_path)
   try:
     conn.executescript(NODE_SPEED_REC_SCHEMA)
     conn.execute("DELETE FROM node_speed_rec WHERE route = ? AND pareto = ?", (route, pareto))
     conn.executemany(
       "INSERT INTO node_speed_rec (route, pareto, node_id, v_rec_mps, distance_m) VALUES (?, ?, ?, ?, ?)",
-      list(rows.values()),
+      rows,
     )
     conn.commit()
   finally:
@@ -495,43 +593,47 @@ def summarize_case(name: str, energy_j: float, time_s: float, distance_m: float,
 
 
 def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path,
-              config_path: Path = DEFAULT_CONFIG) -> dict:
+              config_path: Path = DEFAULT_CONFIG, cap_recorded_speed: bool | None = None) -> dict:
   ensure_scipy()
   ensure_route_data(route, sample_db, config_path)
   samples = load_route_samples(sample_db, route)
   path = resample_path(samples, PATH_STEP_M)
   grade = grade_from_altitude(path["distance_m"], path["alt"], GRADE_HALF_WINDOW_M)
   lookup = AutospeedLookup(bins_path) if bins_path.is_file() else None
-  caps = speed_caps(path, lookup)
+  if cap_recorded_speed is None:
+    cap_recorded_speed = config_cap_recorded_speed(config_path)
+  caps = speed_caps(path, lookup, cap_recorded_speed=cap_recorded_speed)
   model = EnergyModel()
 
   recorded_energy, recorded_time = score_speed_trace(path["distance_m"], path["v_ego"], grade, model)
   distance = float(path["distance_m"][-1])
+  start_speed = float(path["v_ego"][0])
+  end_speed = float(path["v_ego"][-1])
+  fastest = time_optimal_speeds(path["distance_m"], caps, start_speed, end_speed)
+  base_energy, base_time = score_speed_trace(path["distance_m"], fastest, grade, model)
   summary = {
     "route": route,
     "distance_m": distance,
     "recorded": summarize_case("recorded", recorded_energy, recorded_time, distance),
+    "time_optimal": summarize_case("time_optimal", base_energy, base_time, distance),
     "pareto": [],
   }
 
-  node_ids = match_nodes(path, lookup) if lookup is not None and lookup.loaded else [None] * len(path["distance_m"])
-  start_speed = float(path["v_ego"][0])
-  end_speed = float(path["v_ego"][-1])
   print(
     f"path points={len(path['distance_m'])} distance={distance:.1f}m "
-    f"recorded_model_time={recorded_time:.1f}s",
+    f"recorded_model_time={recorded_time:.1f}s time_optimal={base_time:.1f}s",
     flush=True,
   )
   profiles = pareto_profiles(
-    path["distance_m"], grade, caps, start_speed, end_speed, model, recorded_time,
+    path["distance_m"], grade, caps, start_speed, end_speed, model, base_time,
   )
   for name, _factor in PARETO_CASES:
     result = profiles[name]
     case = summarize_case(name, result["energy_j"], result["time_s"], distance, result["budget_met"])
     case["time_budget_s"] = result["time_budget_s"]
-    if bins_path.is_file():
+    if bins_path.is_file() and lookup is not None and lookup.loaded:
       case["nodes_written"] = write_recommendations(
-        bins_path, route, name, node_ids, result["speeds"], path["distance_m"],
+        bins_path, route, name, fill_node_recommendations(samples, path, result["speeds"], lookup),
       )
     summary["pareto"].append(case)
     print(
@@ -540,6 +642,11 @@ def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path,
       flush=True,
     )
 
+  print(
+    f"time_optimal: time={summary['time_optimal']['time_s']:.1f}s "
+    f"energy={summary['time_optimal']['energy_kwh']:.3f}kWh",
+    flush=True,
+  )
   print(
     f"recorded: time={summary['recorded']['time_s']:.1f}s "
     f"energy={summary['recorded']['energy_kwh']:.3f}kWh distance={distance:.1f}m",
@@ -559,6 +666,10 @@ def parse_args() -> argparse.Namespace:
   parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="sample SQLite database")
   parser.add_argument("--bins", type=Path, default=DEFAULT_BINS, help="node SQLite database")
   parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY, help="JSON summary path")
+  parser.add_argument("--cap-recorded-speed", dest="cap_recorded_speed", action="store_true", default=None,
+                      help="cap optimized speed at the node maximum recorded speed when 5 or more samples exist")
+  parser.add_argument("--no-cap-recorded-speed", dest="cap_recorded_speed", action="store_false",
+                      help="do not cap optimized speed at the recorded vehicle speed")
   return parser.parse_args()
 
 
@@ -569,6 +680,7 @@ def main() -> int:
     route = args.route.strip() if args.route else config_optimize_route(config_path)
     run_route(
       args.db.expanduser(), args.bins.expanduser(), route, args.summary.expanduser(), config_path,
+      cap_recorded_speed=args.cap_recorded_speed,
     )
   except (RuntimeError, OSError, sqlite3.Error, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
     print(exc, file=sys.stderr)

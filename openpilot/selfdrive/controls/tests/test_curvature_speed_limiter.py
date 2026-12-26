@@ -183,3 +183,14 @@ class TestCurvatureSpeedLimiter(OpenpilotTestCase):
     expected = apply_curvature_speed_limit(np.clip(array_cruise, v_lower, v_upper), model, personality)
     np.testing.assert_allclose(mpc.cruise_xv[:, 1], expected, atol=1e-6)
     self.assertTrue(np.any(mpc.cruise_xv[:, 1] < v_lower - 1e-6))
+
+  def test_mpc_update_accepts_short_leads_v3(self):
+    radar = log.RadarState()
+    for leads in ([], [log.ModelDataV2.LeadDataV3()]):
+      model = log.ModelDataV2()
+      model.leadsV3 = leads
+      mpc = LongitudinalMpc()
+      mpc.set_cur_state(10.0, 0.0)
+      mpc.update(20.0, model, radar)
+      self.assertEqual(mpc.lead_xv_0.shape[0], N + 1)
+      self.assertEqual(mpc.lead_xv_1.shape[0], N + 1)

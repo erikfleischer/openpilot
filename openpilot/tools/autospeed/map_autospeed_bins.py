@@ -546,7 +546,7 @@ def load_map_data(path: Path) -> dict:
       }
     if "node_speed_rec" in tables:
       for node_id, v_rec in conn.execute(
-        "SELECT node_id, v_rec_mps FROM node_speed_rec WHERE pareto = 'same_time'"
+        "SELECT node_id, v_rec_mps FROM node_speed_rec WHERE pareto = 'plus_5'"
       ):
         if v_rec is None:
           continue

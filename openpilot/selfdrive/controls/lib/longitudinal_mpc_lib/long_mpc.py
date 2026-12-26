@@ -435,8 +435,9 @@ class LongitudinalMpc:
     t_follow = get_T_FOLLOW(personality)
     v_ego = self.x0[1]
 
-    lead_xv_0 = self.process_lead(modelV2.leadsV3[0] if modelV2 is not None else None, radarstate.leadOne)
-    lead_xv_1 = self.process_lead(modelV2.leadsV3[1] if modelV2 is not None else None, radarstate.leadTwo)
+    leads = modelV2.leadsV3 if modelV2 is not None else []
+    lead_xv_0 = self.process_lead(leads[0] if len(leads) > 0 else None, radarstate.leadOne)
+    lead_xv_1 = self.process_lead(leads[1] if len(leads) > 1 else None, radarstate.leadTwo)
     self.lead_xv_0 = lead_xv_0
     self.lead_xv_1 = lead_xv_1
 

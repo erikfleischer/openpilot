@@ -35,6 +35,7 @@ SOURCE_FREE_Q90 = "free_flow_q90"
 SOURCE_OSM = "osm"
 SOURCE_SPEED_REC = "speed_rec"
 SOURCE_SET = "set_cruise"
+SPEED_REC_PARETO = "plus_5"
 
 
 def bool_param_or_default(params, key: str) -> bool:
@@ -78,6 +79,8 @@ class RoadNode:
   osm_speed: float | None
   osm_unlimited: bool = False
   v_rec: float | None = None
+  n_samples: int = 0
+  v_ego_max: float | None = None
 
 
 @dataclass
@@ -139,7 +142,7 @@ class AutospeedLookup:
         return
       stats = {}
       for node_id, signal, n, q50, q90, vmax in conn.execute(
-        "SELECT node_id, signal, n, q50, q90, max FROM node_stats WHERE signal IN ('v_ego_free', 'curvature')"
+        "SELECT node_id, signal, n, q50, q90, max FROM node_stats WHERE signal IN ('v_ego', 'v_ego_free', 'curvature')"
       ):
         stats.setdefault(int(node_id), {})[signal] = (int(n), q50, q90, vmax)
       osm_speeds = {}
@@ -153,7 +156,8 @@ class AutospeedLookup:
       rec_speeds = {}
       if "node_speed_rec" in tables:
         for node_id, v_rec in conn.execute(
-          "SELECT node_id, v_rec_mps FROM node_speed_rec WHERE pareto = 'same_time'"
+          "SELECT node_id, v_rec_mps FROM node_speed_rec WHERE pareto = ?",
+          (SPEED_REC_PARETO,),
         ):
           if v_rec is None or not math.isfinite(float(v_rec)):
             continue
@@ -162,12 +166,13 @@ class AutospeedLookup:
           previous = rec_speeds.get(node_id)
           if previous is None or speed < previous:
             rec_speeds[node_id] = speed
-      for node_id, lat, lon, alt, bearing in conn.execute(
-        "SELECT node_id, lat, lon, alt, bearing_deg FROM nodes"
+      for node_id, lat, lon, alt, bearing, n_samples in conn.execute(
+        "SELECT node_id, lat, lon, alt, bearing_deg, n_samples FROM nodes"
       ):
         node_stats = stats.get(int(node_id), {})
         free = node_stats.get("v_ego_free", (0, None, None, None))
         curve = node_stats.get("curvature", (0, None, None, None))
+        driven = node_stats.get("v_ego", (0, None, None, None))
         node = RoadNode(
           node_id=int(node_id),
           lat=float(lat),
@@ -181,6 +186,8 @@ class AutospeedLookup:
           osm_speed=osm_speeds.get(int(node_id)),
           osm_unlimited=int(node_id) in osm_unlimited,
           v_rec=rec_speeds.get(int(node_id)),
+          n_samples=int(n_samples),
+          v_ego_max=None if driven[3] is None else float(driven[3]),
         )
         self.by_id[node.node_id] = len(self.nodes)
         self.index.add(len(self.nodes), node.lat, node.lon)
