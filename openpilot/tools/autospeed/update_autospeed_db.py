@@ -10,11 +10,13 @@ Optional config keys:
   - comma_user: SSH user, default comma
   - comma_routes: remote rlog directory, default /data/media/0/realdata
   - comma_db: remote node database path, default /data/autospeed/autospeed_bins.sqlite
+  - optimize_route: route id for the offline speed optimization
 
 By default the script pulls new rlogs from the comma, updates the local
 sample database, rebuilds the node database, attaches OSM speed limits,
-and copies that node database to the comma. The running planner keeps the
-previously loaded nodes until the next start.
+writes same-time speed recommendations for optimize_route, and copies that
+node database to the comma. The running planner keeps the previously loaded
+nodes until the next start.
 """
 
 from __future__ import annotations
@@ -114,6 +116,16 @@ def enrich_osm(bins_path: Path) -> None:
   ])
 
 
+def optimize_route(sample_db: Path, bins_path: Path, route: str, config_path: Path) -> None:
+  run([
+    sys.executable, str(TOOLS_DIR / "optimize_route_speed.py"),
+    "--config", str(config_path),
+    "--route", route,
+    "--db", str(sample_db),
+    "--bins", str(bins_path),
+  ])
+
+
 def local_node_count(bins_path: Path) -> int:
   conn = sqlite3.connect(f"file:{bins_path}?mode=ro", uri=True)
   try:
@@ -189,6 +201,10 @@ def parse_args() -> argparse.Namespace:
                       help="do not rebuild the local node database")
   parser.add_argument("--skip-osm", action="store_true",
                       help="do not attach OSM speed limits to the node database")
+  parser.add_argument("--optimize-route", default=None,
+                      help="route id to optimize; default is optimize_route from the config")
+  parser.add_argument("--skip-optimize", action="store_true",
+                      help="do not write optimizer speed recommendations")
   parser.add_argument("--skip-deploy", action="store_true",
                       help="do not copy the node database to the comma")
   return parser.parse_args()
@@ -222,9 +238,14 @@ def main() -> int:
       update_bins_db(db_path, bins_path)
     if not args.skip_osm:
       enrich_osm(bins_path)
+    if not args.skip_optimize:
+      route = (args.optimize_route or str(config.get("optimize_route") or "")).strip()
+      if not route:
+        raise KeyError(f"config is missing 'optimize_route': {config_path}")
+      optimize_route(db_path, bins_path, route, config_path)
     if not args.skip_deploy:
       deploy_bins(comma_user, comma_ip, bins_path, comma_db)
-  except (FileNotFoundError, RuntimeError, subprocess.CalledProcessError) as exc:
+  except (FileNotFoundError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
     print(exc, file=sys.stderr)
     return 1
   return 0

@@ -3,8 +3,8 @@
 
 The optimizer reads one route from the autospeed sample database, scores speed
 with the fitted wheel-torque and rear-loss models, and writes recommended
-speeds onto matching autospeed nodes. Cruise control does not read those
-recommendations yet.
+speeds onto matching autospeed nodes. The route id comes from --route, or from
+optimize_route in ~/.comma/autospeed/config.json.
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from opendbc.car.interfaces import ACCEL_MIN  # noqa: E402
 
 DEFAULT_CONFIG = AUTOSPEED_DIR / "config.json"
 DEFAULT_DB = AUTOSPEED_DIR / "autospeed.sqlite"
-DEFAULT_ROUTE = "00000054--3d18c4cca3"
 DEFAULT_SUMMARY = AUTOSPEED_DIR / "route_speed_opt.json"
 DEFAULT_COMMA_USER = "comma"
 DEFAULT_COMMA_ROUTES = "/data/media/0/realdata"
@@ -86,6 +85,13 @@ def load_config(path: Path = DEFAULT_CONFIG) -> dict:
   if not isinstance(data, dict):
     raise ValueError(f"config file must contain a JSON object: {path}")
   return data
+
+
+def config_optimize_route(config_path: Path = DEFAULT_CONFIG) -> str:
+  route = str(load_config(config_path).get("optimize_route") or "").strip()
+  if not route:
+    raise RuntimeError(f"config is missing 'optimize_route': {config_path}")
+  return route
 
 
 def route_rlog_dirs(routes_dir: Path, route: str) -> list[Path]:
@@ -470,9 +476,10 @@ def summarize_case(name: str, energy_j: float, time_s: float, distance_m: float,
   }
 
 
-def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path) -> dict:
+def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path,
+              config_path: Path = DEFAULT_CONFIG) -> dict:
   ensure_scipy()
-  ensure_route_data(route, sample_db)
+  ensure_route_data(route, sample_db, config_path)
   samples = load_route_samples(sample_db, route)
   path = resample_path(samples, PATH_STEP_M)
   grade = grade_from_altitude(path["distance_m"], path["alt"], GRADE_HALF_WINDOW_M)
@@ -528,7 +535,9 @@ def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path) 
 
 def parse_args() -> argparse.Namespace:
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("--route", default=DEFAULT_ROUTE, help="route id to optimize")
+  parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
+                      help="JSON config with optimize_route")
+  parser.add_argument("--route", default=None, help="route id to optimize")
   parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="sample SQLite database")
   parser.add_argument("--bins", type=Path, default=DEFAULT_BINS, help="node SQLite database")
   parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY, help="JSON summary path")
@@ -537,9 +546,13 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
   args = parse_args()
+  config_path = args.config.expanduser()
   try:
-    run_route(args.db.expanduser(), args.bins.expanduser(), args.route, args.summary.expanduser())
-  except (RuntimeError, OSError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+    route = args.route.strip() if args.route else config_optimize_route(config_path)
+    run_route(
+      args.db.expanduser(), args.bins.expanduser(), route, args.summary.expanduser(), config_path,
+    )
+  except (RuntimeError, OSError, sqlite3.Error, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
     print(exc, file=sys.stderr)
     return 1
   return 0
