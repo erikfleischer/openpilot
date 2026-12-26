@@ -12,9 +12,9 @@ Optional config keys:
   - comma_db: remote node database path, default /data/autospeed/autospeed_bins.sqlite
 
 By default the script pulls new rlogs from the comma, updates the local
-sample database, rebuilds the node database, and copies that node database
-to the comma. The running planner keeps the previously loaded nodes until
-the next start.
+sample database, rebuilds the node database, attaches OSM speed limits,
+and copies that node database to the comma. The running planner keeps the
+previously loaded nodes until the next start.
 """
 
 from __future__ import annotations
@@ -107,6 +107,13 @@ def update_bins_db(db_path: Path, bins_path: Path) -> None:
   ])
 
 
+def enrich_osm(bins_path: Path) -> None:
+  run([
+    sys.executable, str(TOOLS_DIR / "enrich_autospeed_osm.py"),
+    "--bins", str(bins_path),
+  ])
+
+
 def local_node_count(bins_path: Path) -> int:
   conn = sqlite3.connect(f"file:{bins_path}?mode=ro", uri=True)
   try:
@@ -180,6 +187,8 @@ def parse_args() -> argparse.Namespace:
                       help="do not update the local sample database")
   parser.add_argument("--skip-bin", action="store_true",
                       help="do not rebuild the local node database")
+  parser.add_argument("--skip-osm", action="store_true",
+                      help="do not attach OSM speed limits to the node database")
   parser.add_argument("--skip-deploy", action="store_true",
                       help="do not copy the node database to the comma")
   return parser.parse_args()
@@ -211,6 +220,8 @@ def main() -> int:
       update_sample_db(routes, db_path)
     if not args.skip_bin:
       update_bins_db(db_path, bins_path)
+    if not args.skip_osm:
+      enrich_osm(bins_path)
     if not args.skip_deploy:
       deploy_bins(comma_user, comma_ip, bins_path, comma_db)
   except (FileNotFoundError, RuntimeError, subprocess.CalledProcessError) as exc:

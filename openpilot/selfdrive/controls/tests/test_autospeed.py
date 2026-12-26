@@ -97,7 +97,7 @@ class TestAutospeed(OpenpilotTestCase):
 
       vector = lookup.cruise_vector(
         52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,
-        use_database_speed=True, use_database_curvature=False,
+        use_database_speed=True, use_database_curvature=False, use_osm_speed=False,
       )
       self.assertIsNotNone(vector)
       self.assertEqual(vector.matched_node_id, 1)
@@ -182,14 +182,19 @@ class TestAutospeed(OpenpilotTestCase):
     params = Params()
     params.remove("AutospeedSpeedLimit")
     params.remove("AutospeedCurvatureLimit")
+    params.remove("AutospeedOsmSpeedLimit")
     self.assertTrue(bool_param_or_default(params, "AutospeedSpeedLimit"))
     self.assertFalse(bool_param_or_default(params, "AutospeedCurvatureLimit"))
+    self.assertTrue(bool_param_or_default(params, "AutospeedOsmSpeedLimit"))
     params.put_bool("AutospeedSpeedLimit", False, block=True)
     params.put_bool("AutospeedCurvatureLimit", False, block=True)
+    params.put_bool("AutospeedOsmSpeedLimit", False, block=True)
     self.assertFalse(bool_param_or_default(params, "AutospeedSpeedLimit"))
     self.assertFalse(bool_param_or_default(params, "AutospeedCurvatureLimit"))
+    self.assertFalse(bool_param_or_default(params, "AutospeedOsmSpeedLimit"))
     params.remove("AutospeedSpeedLimit")
     params.remove("AutospeedCurvatureLimit")
+    params.remove("AutospeedOsmSpeedLimit")
 
   def test_database_speed_toggle_skips_free_flow_limits(self):
     with tempfile.TemporaryDirectory() as tmp:
@@ -198,20 +203,20 @@ class TestAutospeed(OpenpilotTestCase):
       lookup = AutospeedLookup(path)
       vector = lookup.cruise_vector(
         52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,
-        use_database_speed=False, use_database_curvature=False,
+        use_database_speed=False, use_database_curvature=False, use_osm_speed=False,
       )
       self.assertIsNone(vector)
 
       limited = lookup.cruise_vector(
         52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,
-        use_database_speed=True, use_database_curvature=False,
+        use_database_speed=True, use_database_curvature=False, use_osm_speed=False,
       )
       self.assertIsNotNone(limited)
       self.assertTrue(any(src.startswith("free_flow") for src in limited.sources))
 
       unlimited = lookup.cruise_vector(
         52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,
-        use_database_speed=False, use_database_curvature=True,
+        use_database_speed=False, use_database_curvature=True, use_osm_speed=False,
       )
       self.assertIsNotNone(unlimited)
       self.assertFalse(any(src.startswith("free_flow") for src in unlimited.sources))
@@ -228,12 +233,12 @@ class TestAutospeed(OpenpilotTestCase):
       lookup = AutospeedLookup(path)
       without_curve = lookup.cruise_vector(
         52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,
-        use_database_speed=False, use_database_curvature=False,
+        use_database_speed=False, use_database_curvature=False, use_osm_speed=False,
       )
       self.assertIsNone(without_curve)
       with_curve = lookup.cruise_vector(
         52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,
-        use_database_speed=False, use_database_curvature=True,
+        use_database_speed=False, use_database_curvature=True, use_osm_speed=False,
       )
       self.assertIsNotNone(with_curve)
       self.assertTrue(any(src == "database_curvature" for src in with_curve.sources))
@@ -254,6 +259,7 @@ class TestAutospeed(OpenpilotTestCase):
     params = Params()
     params.put_bool("AutospeedSpeedLimit", False, block=True)
     params.put_bool("AutospeedCurvatureLimit", False, block=True)
+    params.put_bool("AutospeedOsmSpeedLimit", False, block=True)
     try:
       planner = LongitudinalPlanner(CarInterface.get_non_essential_params(CAR.HONDA_CIVIC))
       self.assertFalse(planner.autospeed._load_attempted)
@@ -261,9 +267,10 @@ class TestAutospeed(OpenpilotTestCase):
       self.assertEqual(planner._autospeed_cruise({}, 10.0, 30.0, 1), 30.0)
       self.assertFalse(planner.autospeed._load_attempted)
 
-      params.put_bool("AutospeedSpeedLimit", True, block=True)
+      params.put_bool("AutospeedOsmSpeedLimit", True, block=True)
       planner._autospeed_cruise({}, 10.0, 30.0, 1)
       self.assertTrue(planner.autospeed._load_attempted)
     finally:
       params.remove("AutospeedSpeedLimit")
       params.remove("AutospeedCurvatureLimit")
+      params.remove("AutospeedOsmSpeedLimit")

@@ -30,6 +30,7 @@ SOURCE_CURVATURE = "curvature"
 SOURCE_DB_CURVATURE = "database_curvature"
 SOURCE_FREE_MAX = "free_flow_max"
 SOURCE_FREE_Q90 = "free_flow_q90"
+SOURCE_OSM = "osm"
 SOURCE_SET = "set_cruise"
 
 
@@ -71,6 +72,8 @@ class RoadNode:
   v_free_max: float | None
   v_free_q90: float | None
   curvature: float | None
+  osm_speed: float | None
+  osm_unlimited: bool = False
 
 
 @dataclass
@@ -135,6 +138,14 @@ class AutospeedLookup:
         "SELECT node_id, signal, n, q50, q90, max FROM node_stats WHERE signal IN ('v_ego_free', 'curvature')"
       ):
         stats.setdefault(int(node_id), {})[signal] = (int(n), q50, q90, vmax)
+      osm_speeds = {}
+      osm_unlimited = set()
+      if "node_osm" in tables:
+        for node_id, maxspeed, source in conn.execute("SELECT node_id, maxspeed_mps, source FROM node_osm"):
+          if maxspeed is not None and math.isfinite(float(maxspeed)):
+            osm_speeds[int(node_id)] = float(maxspeed)
+          elif source == "unlimited":
+            osm_unlimited.add(int(node_id))
       for node_id, lat, lon, alt, bearing in conn.execute(
         "SELECT node_id, lat, lon, alt, bearing_deg FROM nodes"
       ):
@@ -151,6 +162,8 @@ class AutospeedLookup:
           v_free_q90=None if free[2] is None else float(free[2]),
           v_free_max=None if free[3] is None else float(free[3]),
           curvature=None if curve[1] is None else abs(float(curve[1])),
+          osm_speed=osm_speeds.get(int(node_id)),
+          osm_unlimited=int(node_id) in osm_unlimited,
         )
         self.by_id[node.node_id] = len(self.nodes)
         self.index.add(len(self.nodes), node.lat, node.lon)
@@ -217,8 +230,9 @@ class AutospeedLookup:
                     personality=log.LongitudinalPersonality.standard,
                     kappa: np.ndarray | None = None,
                     use_database_speed: bool = True,
-                    use_database_curvature: bool = False) -> CruiseVector | None:
-    if not self.loaded or (not use_database_speed and not use_database_curvature):
+                    use_database_curvature: bool = False,
+                    use_osm_speed: bool = True) -> CruiseVector | None:
+    if not self.loaded or (not use_database_speed and not use_database_curvature and not use_osm_speed):
       return None
     node = self.match_node(lat, lon, alt, bearing_deg)
     if node is None:
@@ -257,12 +271,19 @@ class AutospeedLookup:
       if use_database_curvature and np.isfinite(v_db_curve[i]) and v_db_curve[i] < speeds[i]:
         speeds[i] = float(v_db_curve[i])
         sources[i] = SOURCE_DB_CURVATURE
-      if use_database_speed:
+      path_node = None
+      if use_database_speed or use_osm_speed:
         path_node = self.node_at_distance(path, dists, v_ego * float(t))
+      if use_database_speed:
         recorded, source = recorded_speed(path_node.n_free, path_node.v_free_max, path_node.v_free_q90)
         if recorded is not None and recorded < speeds[i] and recorded < v_cruise:
           speeds[i] = recorded
           sources[i] = source
+      if use_osm_speed:
+        osm_speed = path_node.osm_speed
+        if osm_speed is not None and osm_speed < speeds[i] and osm_speed < v_cruise:
+          speeds[i] = osm_speed
+          sources[i] = SOURCE_OSM
 
     speeds = shape_cruise_speed_limit(speeds, kappa, personality)
     speeds = np.minimum(speeds, float(v_cruise))

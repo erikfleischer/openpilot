@@ -32,6 +32,7 @@ DESCRIPTIONS = {
   "RecordAudio": tr_noop("Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."),
   "AutospeedSpeedLimit": tr_noop("Limit cruise speed using recorded free-flow speeds from the autospeed database."),
   "AutospeedCurvatureLimit": tr_noop("Limit cruise speed using recorded road curvature from the autospeed database."),
+  "AutospeedOsmSpeedLimit": tr_noop("Limit cruise speed using OpenStreetMap speed limits stored on the autospeed nodes."),
 }
 
 
@@ -93,6 +94,12 @@ class TogglesLayout(Widget):
       "AutospeedCurvatureLimit": (
         lambda: tr("Speed Limit from Database Curvature"),
         DESCRIPTIONS["AutospeedCurvatureLimit"],
+        "speed_limit.png",
+        False,
+      ),
+      "AutospeedOsmSpeedLimit": (
+        lambda: tr("Speed Limit from OSM"),
+        DESCRIPTIONS["AutospeedOsmSpeedLimit"],
         "speed_limit.png",
         False,
       ),

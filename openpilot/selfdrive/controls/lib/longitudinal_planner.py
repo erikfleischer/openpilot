@@ -222,12 +222,14 @@ class LongitudinalPlanner:
 
   def _autospeed_enabled(self):
     return (bool_param_or_default(self.params, "AutospeedSpeedLimit") or
-            bool_param_or_default(self.params, "AutospeedCurvatureLimit"))
+            bool_param_or_default(self.params, "AutospeedCurvatureLimit") or
+            bool_param_or_default(self.params, "AutospeedOsmSpeedLimit"))
 
   def _autospeed_cruise(self, sm, v_ego, v_cruise, personality):
     use_database_speed = bool_param_or_default(self.params, "AutospeedSpeedLimit")
     use_database_curvature = bool_param_or_default(self.params, "AutospeedCurvatureLimit")
-    if v_cruise <= 0.0 or (not use_database_speed and not use_database_curvature):
+    use_osm_speed = bool_param_or_default(self.params, "AutospeedOsmSpeedLimit")
+    if v_cruise <= 0.0 or (not use_database_speed and not use_database_curvature and not use_osm_speed):
       return v_cruise
     self.autospeed.load()
     if not self.autospeed.loaded:
@@ -241,6 +243,7 @@ class LongitudinalPlanner:
       v_ego, v_cruise, model, personality,
       use_database_speed=use_database_speed,
       use_database_curvature=use_database_curvature,
+      use_osm_speed=use_osm_speed,
     )
     if vector is None:
       return v_cruise

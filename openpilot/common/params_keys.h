@@ -11,6 +11,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AlwaysOnDM", {PERSISTENT, BOOL}},
     {"AlwaysOnDMLock", {PERSISTENT, BOOL}},
     {"AutospeedCurvatureLimit", {PERSISTENT, BOOL, "0"}},
+    {"AutospeedOsmSpeedLimit", {PERSISTENT, BOOL, "1"}},
     {"AutospeedSpeedLimit", {PERSISTENT, BOOL, "1"}},
     {"ApiCache_FirehoseStats", {PERSISTENT, JSON}},
     {"AssistNowToken", {PERSISTENT, STRING}},

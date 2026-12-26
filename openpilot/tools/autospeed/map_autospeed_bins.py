@@ -72,6 +72,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <label>set cruise <input type="number" id="vCruise" value="33" min="0" step="0.5" style="width:64px"></label>
       <label><input type="checkbox" id="dbSpeed" checked> Database speed</label>
       <label><input type="checkbox" id="dbCurvature"> Database curvature</label>
+      <label><input type="checkbox" id="osmSpeed" checked> OSM speed</label>
       <div id="legend"></div>
     </header>
     <main>
@@ -98,6 +99,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const vCruiseEl = document.getElementById("vCruise");
     const dbSpeedEl = document.getElementById("dbSpeed");
     const dbCurvatureEl = document.getElementById("dbCurvature");
+    const osmSpeedEl = document.getElementById("osmSpeed");
     const legend = document.getElementById("legend");
     const T_IDXS = DATA.tIdxs;
     const NODE_RADIUS_M = 8;
@@ -110,6 +112,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       database_curvature: "#b07aa1",
       free_flow_max: "#f28e2b",
       free_flow_q90: "#59a14f",
+      osm: "#76b7b2",
     };
 
     countsEl.textContent = DATA.bins.length.toLocaleString() + " nodes, " +
@@ -367,6 +370,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             source = recSource;
           }
         }
+        if (osmSpeedEl.checked && node[10] != null && node[10] < speed && node[10] < vCruise) {
+          speed = node[10];
+          source = "osm";
+        }
         speeds.push(speed);
         sources.push(source);
       }
@@ -412,6 +419,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         "bearing " + bin[2].toFixed(1) + "°<br>" +
         "samples " + bin[3] + "<br>" +
         "free-flow " + bin[6] + "<br>" +
+        "osm limit " + (bin[11] == null ? "none" : (bin[10] == null ? "unlimited" : (bin[10] * 3.6).toFixed(0) + " km/h")) +
+        (bin[11] ? " (" + bin[11] + (bin[12] ? ", " + bin[12] : "") + ")" : "") + "<br>" +
         "outgoing " + outgoing + "<br>" +
         "incoming " + incoming + "<br>" +
         "matched " + cruise.matched + ", path " + cruise.path.length + " nodes<br>" +
@@ -465,6 +474,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     vCruiseEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
     dbSpeedEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
     dbCurvatureEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
+    osmSpeedEl.addEventListener("change", () => { if (selected >= 0) showInfo(selected); draw(); });
     window.addEventListener("resize", resize);
 
     resize();
@@ -512,6 +522,15 @@ def load_map_data(path: Path) -> dict:
       FROM node_links
       """
     ))
+    osm_rows = {}
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "node_osm" in tables:
+      osm_rows = {
+        int(node_id): (maxspeed_mps, source, highway)
+        for node_id, maxspeed_mps, source, highway in conn.execute(
+          "SELECT node_id, maxspeed_mps, source, highway FROM node_osm"
+        )
+      }
   finally:
     conn.close()
 
@@ -524,6 +543,7 @@ def load_map_data(path: Path) -> dict:
     index[int(node_id)] = len(bins)
     n_free, v_max, v_q90 = free_rows.get(int(node_id), (0, None, None))
     curvature = curve_rows.get(int(node_id))
+    osm_speed, osm_source, osm_highway = osm_rows.get(int(node_id), (None, None, None))
     bins.append([
       round(float(lat), 7),
       round(float(lon), 7),
@@ -535,6 +555,9 @@ def load_map_data(path: Path) -> dict:
       None if v_max is None else round(float(v_max), 3),
       None if v_q90 is None else round(float(v_q90), 3),
       None if curvature is None else round(abs(float(curvature)), 6),
+      None if osm_speed is None else round(float(osm_speed), 3),
+      osm_source,
+      osm_highway,
     ])
 
   links = []
