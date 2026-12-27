@@ -55,6 +55,8 @@ SPEED_MIN_MPS = 5.0 / 3.6
 SPEED_STEP_MPS = 0.5
 PATH_STEP_M = 20.0
 FILL_STEP_M = 4.0
+# A leftover shorter than this cannot brake from the 5 km/h floor to a stop.
+MIN_LAST_STEP_M = 1.0
 GRADE_HALF_WINDOW_M = 100.0
 RECORDED_SPEED_MIN_SAMPLES = 5
 A_CURVE_MAX = get_A_TOTAL_max_from_personality(log.LongitudinalPersonality.standard)
@@ -266,7 +268,11 @@ def resample_path(samples: dict[str, np.ndarray], step_m: float) -> dict[str, np
     raise RuntimeError("route is shorter than one path step")
   grid = np.arange(0.0, distance[-1], step_m)
   if grid[-1] < distance[-1]:
-    grid = np.append(grid, distance[-1])
+    leftover = float(distance[-1] - grid[-1])
+    if leftover < MIN_LAST_STEP_M and grid.size >= 2:
+      grid[-1] = distance[-1]
+    else:
+      grid = np.append(grid, distance[-1])
 
   def interp(values: np.ndarray) -> np.ndarray:
     kept = values[keep]

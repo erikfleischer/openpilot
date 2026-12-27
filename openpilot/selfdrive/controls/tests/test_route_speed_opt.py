@@ -21,6 +21,7 @@ from openpilot.tools.autospeed.optimize_route_speed import (
   match_nodes,
   normalize_route_id,
   optimize_profile,
+  MIN_LAST_STEP_M,
   path_distance_m,
   resample_path,
   score_speed_trace,
@@ -75,6 +76,26 @@ class TestRouteSpeedOpt(OpenpilotTestCase):
     expected_t = ds / speed
     self.assertAlmostEqual(time_s, expected_t)
     self.assertAlmostEqual(energy, (p_mech + p_loss) * expected_t)
+
+  def test_resample_merges_a_short_final_step(self):
+    meters_per_deg = 111_320.0
+    distance = 40.26
+    n = 9
+    samples = {
+      "lat": 52.0 + np.linspace(0.0, distance, n) / meters_per_deg,
+      "lon": np.full(n, 13.0),
+      "alt": np.full(n, 40.0),
+      "bearing_deg": np.zeros(n),
+      "v_ego": np.linspace(8.0, 0.13, n),
+      "v_cruise_kph": np.full(n, 50.0),
+      "t_unix": np.linspace(0.0, 8.0, n),
+      "curvature": np.zeros(n),
+    }
+    path = resample_path(samples, 20.0)
+    last_step = float(path["distance_m"][-1] - path["distance_m"][-2])
+    self.assertGreaterEqual(last_step, MIN_LAST_STEP_M)
+    self.assertAlmostEqual(float(path["distance_m"][-1]), path_distance_m(samples["lat"], samples["lon"])[-1], places=3)
+    self.assertAlmostEqual(float(path["v_ego"][-1]), 0.13, places=3)
 
   def test_optimizer_respects_cap_accel_and_time_budget(self):
     distance = np.arange(0.0, 401.0, 20.0)
