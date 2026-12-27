@@ -5,19 +5,16 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.autospeed import AutospeedLookup
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (
-  get_A_TOTAL_max_from_personality, speed_limit_from_curvature,
-)
-from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel
 from openpilot.tools.autospeed.models import RearLossModel, WheelTorqueModel
 from openpilot.tools.autospeed.optimize_route_speed import (
+  A_CURVE_MAX,
   EnergyModel,
   config_optimize_routes,
   ensure_numba,
   ensure_scipy,
   fill_node_recommendations,
+  get_max_accel,
   match_nodes,
   normalize_route_id,
   optimize_profile,
@@ -27,6 +24,7 @@ from openpilot.tools.autospeed.optimize_route_speed import (
   resample_path,
   score_speed_trace,
   speed_caps,
+  speed_limit_from_curvature,
   time_optimal_speeds,
   write_recommendations,
 )
@@ -326,9 +324,7 @@ class TestRouteSpeedOpt(OpenpilotTestCase):
       "curvature": np.array([0.0, kappa, 0.0]),
     }
     caps = speed_caps(path, None)
-    expected = float(speed_limit_from_curvature(
-      kappa, get_A_TOTAL_max_from_personality(log.LongitudinalPersonality.standard),
-    ))
+    expected = float(speed_limit_from_curvature(kappa, A_CURVE_MAX))
     self.assertAlmostEqual(float(caps[1]), expected)
     self.assertGreater(float(caps[0]), expected)
 

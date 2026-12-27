@@ -30,16 +30,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
   sys.path.insert(0, str(REPO_ROOT))
 
-from openpilot.cereal import log  # noqa: E402
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET  # noqa: E402
 from openpilot.selfdrive.controls.lib.autospeed import (  # noqa: E402
   AUTOSPEED_DIR, DEFAULT_BINS, OSM_SPEED_OFFSET_MS, AutospeedLookup, displacement_m,
-)
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (  # noqa: E402
-  get_A_TOTAL_max_from_personality, speed_limit_from_curvature,
-)
-from openpilot.selfdrive.controls.lib.longitudinal_planner import (  # noqa: E402
-  A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS, get_max_accel,
 )
 from openpilot.tools.autospeed.models import (  # noqa: E402
   WHEEL_TORQUE_MODEL_PATH, RearLossModel, WheelTorqueModel,
@@ -59,7 +52,12 @@ FILL_STEP_M = 4.0
 MIN_LAST_STEP_M = 1.0
 GRADE_HALF_WINDOW_M = 100.0
 RECORDED_SPEED_MIN_SAMPLES = 5
-A_CURVE_MAX = get_A_TOTAL_max_from_personality(log.LongitudinalPersonality.standard)
+# Same standard-personality curvature limit as long_mpc, without importing the solver.
+A_CURVE_MAX = 2.25
+KAPPA_EPS = 1e-6
+# Same cruise accel table as longitudinal_planner.get_max_accel.
+A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
+A_CRUISE_MAX_VALS = [1.2, 1.2, 0.8, 0.6]
 RLOG_NAMES = ("rlog.zst", "rlog.bz2", "rlog")
 PARETO_CASES = (
   ("same_time", 1.00),
@@ -69,6 +67,16 @@ PARETO_CASES = (
 LAMBDA_GRID = np.concatenate(([0.0], np.geomspace(1.0, 2.0e5, 24), [1.0e12]))
 A_CRUISE_MAX_BP_ARR = np.asarray(A_CRUISE_MAX_BP, dtype=float)
 A_CRUISE_MAX_VALS_ARR = np.asarray(A_CRUISE_MAX_VALS, dtype=float)
+
+
+def get_max_accel(v_ego: float) -> float:
+  return float(np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS))
+
+
+def speed_limit_from_curvature(kappa: float, a_lat_max: float = A_CURVE_MAX) -> float:
+  return math.sqrt(a_lat_max / max(abs(float(kappa)), KAPPA_EPS))
+
+
 _DP_KERNEL = None
 
 NODE_SPEED_REC_SCHEMA = """
@@ -311,7 +319,7 @@ def grade_from_altitude(distance_m: np.ndarray, alt_m: np.ndarray, half_window_m
 def curvature_speed_cap(kappa: float) -> float | None:
   if not math.isfinite(kappa):
     return None
-  return float(speed_limit_from_curvature(kappa, A_CURVE_MAX))
+  return speed_limit_from_curvature(kappa, A_CURVE_MAX)
 
 
 def recorded_speed_cap(node) -> float | None:
