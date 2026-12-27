@@ -22,6 +22,7 @@ from openpilot.tools.autospeed.optimize_route_speed import (
   normalize_route_id,
   optimize_profile,
   MIN_LAST_STEP_M,
+  SPEED_MIN_MPS,
   path_distance_m,
   resample_path,
   score_speed_trace,
@@ -96,6 +97,20 @@ class TestRouteSpeedOpt(OpenpilotTestCase):
     self.assertGreaterEqual(last_step, MIN_LAST_STEP_M)
     self.assertAlmostEqual(float(path["distance_m"][-1]), path_distance_m(samples["lat"], samples["lon"])[-1], places=3)
     self.assertAlmostEqual(float(path["v_ego"][-1]), 0.13, places=3)
+
+  def test_optimizer_follows_a_cap_below_the_speed_floor(self):
+    distance = np.arange(0.0, 241.0, 20.0)
+    grade = np.zeros_like(distance)
+    caps = np.full_like(distance, 12.0)
+    caps[-2] = 0.30
+    caps[-1] = 0.30
+    model = EnergyModel()
+    result = optimize_profile(distance, grade, caps, 8.0, 0.09, model)
+    speeds = result["speeds"]
+    self.assertTrue(result["budget_met"])
+    self.assertAlmostEqual(float(speeds[-1]), 0.09, places=3)
+    self.assertLessEqual(float(speeds[-2]), 0.30 + 1e-6)
+    self.assertLess(float(speeds[-2]), SPEED_MIN_MPS)
 
   def test_optimizer_respects_cap_accel_and_time_budget(self):
     distance = np.arange(0.0, 401.0, 20.0)

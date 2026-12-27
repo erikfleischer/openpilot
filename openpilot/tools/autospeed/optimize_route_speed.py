@@ -489,14 +489,17 @@ def _run_dp_kernel(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray, 
         cap_or_end = cap if cap > end_speed else end_speed
         if reachable_end > cap_or_end:
           reachable_end = cap_or_end
-      elif v_lo < speed_min:
-        v_lo = speed_min
+      else:
+        # A recorded-speed or curve cap can sit below the 5 km/h floor near a stop.
+        floor = speed_min if cap + 1e-9 >= speed_min else 0.0
+        if v_lo < floor:
+          v_lo = floor
       for k in range(n_v):
         v1 = grid[k]
         if last:
           if abs(v1 - end_speed) > 1e-9 or v1 < v_lo - 1e-9 or v1 > reachable_end + 1e-9:
             continue
-        elif v1 < v_lo - 1e-9 or v1 > v_hi + 1e-9 or v1 + 1e-9 < speed_min:
+        elif v1 < v_lo - 1e-9 or v1 > v_hi + 1e-9:
           continue
         energy, dt = _segment_energy_dt(
           v0, v1, ds, grade_i,
