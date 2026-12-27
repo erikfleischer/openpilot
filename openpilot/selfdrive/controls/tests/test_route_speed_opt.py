@@ -15,6 +15,7 @@ from openpilot.tools.autospeed.models import RearLossModel, WheelTorqueModel
 from openpilot.tools.autospeed.optimize_route_speed import (
   EnergyModel,
   config_optimize_routes,
+  ensure_numba,
   ensure_scipy,
   fill_node_recommendations,
   match_nodes,
@@ -59,6 +60,7 @@ class TestRouteSpeedOpt(OpenpilotTestCase):
   def setUpClass(cls):
     super().setUpClass()
     ensure_scipy()
+    ensure_numba()
 
   def test_constant_speed_energy_matches_models(self):
     model = EnergyModel()

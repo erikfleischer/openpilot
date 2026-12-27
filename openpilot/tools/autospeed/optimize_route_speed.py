@@ -38,7 +38,9 @@ from openpilot.selfdrive.controls.lib.autospeed import (  # noqa: E402
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (  # noqa: E402
   get_A_TOTAL_max_from_personality, speed_limit_from_curvature,
 )
-from openpilot.selfdrive.controls.lib.longitudinal_planner import get_max_accel  # noqa: E402
+from openpilot.selfdrive.controls.lib.longitudinal_planner import (  # noqa: E402
+  A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS, get_max_accel,
+)
 from openpilot.tools.autospeed.models import (  # noqa: E402
   WHEEL_TORQUE_MODEL_PATH, RearLossModel, WheelTorqueModel,
 )
@@ -63,6 +65,9 @@ PARETO_CASES = (
   ("plus_10", 1.10),
 )
 LAMBDA_GRID = np.concatenate(([0.0], np.geomspace(1.0, 2.0e5, 24), [1.0e12]))
+A_CRUISE_MAX_BP_ARR = np.asarray(A_CRUISE_MAX_BP, dtype=float)
+A_CRUISE_MAX_VALS_ARR = np.asarray(A_CRUISE_MAX_VALS, dtype=float)
+_DP_KERNEL = None
 
 NODE_SPEED_REC_SCHEMA = """
 CREATE TABLE IF NOT EXISTS node_speed_rec (
@@ -76,18 +81,27 @@ CREATE TABLE IF NOT EXISTS node_speed_rec (
 """
 
 
-def ensure_scipy() -> None:
+def ensure_package(module: str, package: str | None = None) -> None:
+  package = module if package is None else package
   try:
-    import scipy  # noqa: F401
+    __import__(module)
     return
   except ImportError:
     pass
   uv = shutil.which("uv")
   if uv is None:
-    raise RuntimeError("scipy is missing and uv is not available to install it")
-  print("installing scipy with uv", flush=True)
-  subprocess.check_call([uv, "pip", "install", "--python", sys.executable, "scipy"])
-  import scipy  # noqa: F401
+    raise RuntimeError(f"{package} is missing and uv is not available to install it")
+  print(f"installing {package} with uv", flush=True)
+  subprocess.check_call([uv, "pip", "install", "--python", sys.executable, package])
+  __import__(module)
+
+
+def ensure_scipy() -> None:
+  ensure_package("scipy")
+
+
+def ensure_numba() -> None:
+  ensure_package("numba")
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> dict:
@@ -396,18 +410,6 @@ def nearest_speed_index(grid: np.ndarray, speed: float) -> int:
   return int(np.argmin(np.abs(grid - speed)))
 
 
-def feasible_mask(v0: float, ds: float, cap: float, grid: np.ndarray, *, last: bool,
-                  end_speed: float) -> np.ndarray:
-  a_max = float(get_max_accel(max(v0, 0.0)))
-  v_hi = min(cap, math.sqrt(max(v0 * v0 + 2.0 * a_max * ds, 0.0)))
-  v_lo = math.sqrt(max(v0 * v0 + 2.0 * ACCEL_MIN * ds, 0.0))
-  if last:
-    reachable_end = min(max(v_hi, 0.0), max(cap, end_speed))
-    return (np.abs(grid - end_speed) <= 1e-9) & (grid >= v_lo - 1e-9) & (grid <= reachable_end + 1e-9)
-  v_lo = max(v_lo, SPEED_MIN_MPS)
-  return (grid >= v_lo - 1e-9) & (grid <= v_hi + 1e-9) & (grid + 1e-9 >= SPEED_MIN_MPS)
-
-
 def reconstruct_speeds(grid: np.ndarray, prev: np.ndarray, end_choice: int) -> np.ndarray:
   n = prev.shape[0]
   speeds = np.zeros(n)
@@ -422,32 +424,123 @@ def reconstruct_speeds(grid: np.ndarray, prev: np.ndarray, end_choice: int) -> n
   return speeds
 
 
+def _max_accel_kernel(v_ego: float, bp: np.ndarray, vals: np.ndarray) -> float:
+  if v_ego <= bp[0]:
+    return float(vals[0])
+  if v_ego >= bp[-1]:
+    return float(vals[-1])
+  for i in range(bp.shape[0] - 1):
+    if v_ego <= bp[i + 1]:
+      t = (v_ego - bp[i]) / (bp[i + 1] - bp[i])
+      return float(vals[i] + t * (vals[i + 1] - vals[i]))
+  return float(vals[-1])
+
+
+def _segment_energy_dt(v0: float, v1: float, ds: float, grade: float,
+                       mass_kg: float, g_mps2: float, r_wheel_m: float, c_rr: float, c_aero: float,
+                       p_base_w: float, k_inv: float, p_aux_w: float, gear_ratio: float) -> tuple[float, float]:
+  if v0 < 0.1:
+    v0 = 0.1
+  if v1 < 0.1:
+    v1 = 0.1
+  if ds < 1e-3:
+    ds = 1e-3
+  accel = (v1 * v1 - v0 * v0) / (2.0 * ds)
+  v_mid = math.sqrt(0.5 * (v0 * v0 + v1 * v1))
+  dt = ds / v_mid
+  torque = mass_kg * g_mps2 * r_wheel_m * (c_rr + grade) + c_aero * v_mid * v_mid + mass_kg * r_wheel_m * accel
+  p_mech = torque * v_mid / r_wheel_m
+  p_loss = p_base_w + k_inv * (torque / gear_ratio) ** 2 + p_aux_w
+  return (p_mech + p_loss) * dt, dt
+
+
+def _run_dp_kernel(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray, grid: np.ndarray,
+                   start_i: int, end_speed: float, lam: float,
+                   mass_kg: float, g_mps2: float, r_wheel_m: float, c_rr: float, c_aero: float,
+                   p_base_w: float, k_inv: float, p_aux_w: float, gear_ratio: float,
+                   accel_bp: np.ndarray, accel_vals: np.ndarray,
+                   accel_min: float, speed_min: float) -> tuple[np.ndarray, np.ndarray]:
+  n = distance_m.shape[0]
+  n_v = grid.shape[0]
+  cost = np.full((n, n_v), np.inf)
+  prev = np.full((n, n_v), -1, dtype=np.int64)
+  cost[0, start_i] = 0.0
+  for i in range(n - 1):
+    ds = distance_m[i + 1] - distance_m[i]
+    last = i + 1 == n - 1
+    cap = caps[i + 1]
+    grade_i = grade[i]
+    for j in range(n_v):
+      if not np.isfinite(cost[i, j]):
+        continue
+      v0 = grid[j]
+      a_max = _max_accel_kernel(v0 if v0 > 0.0 else 0.0, accel_bp, accel_vals)
+      reachable = math.sqrt(max(v0 * v0 + 2.0 * a_max * ds, 0.0))
+      v_hi = cap if cap < reachable else reachable
+      v_lo = math.sqrt(max(v0 * v0 + 2.0 * accel_min * ds, 0.0))
+      if last:
+        reachable_end = v_hi if v_hi > 0.0 else 0.0
+        cap_or_end = cap if cap > end_speed else end_speed
+        if reachable_end > cap_or_end:
+          reachable_end = cap_or_end
+      elif v_lo < speed_min:
+        v_lo = speed_min
+      for k in range(n_v):
+        v1 = grid[k]
+        if last:
+          if abs(v1 - end_speed) > 1e-9 or v1 < v_lo - 1e-9 or v1 > reachable_end + 1e-9:
+            continue
+        elif v1 < v_lo - 1e-9 or v1 > v_hi + 1e-9 or v1 + 1e-9 < speed_min:
+          continue
+        energy, dt = _segment_energy_dt(
+          v0, v1, ds, grade_i,
+          mass_kg, g_mps2, r_wheel_m, c_rr, c_aero,
+          p_base_w, k_inv, p_aux_w, gear_ratio,
+        )
+        cand = cost[i, j] + energy + lam * dt
+        if cand < cost[i + 1, k]:
+          cost[i + 1, k] = cand
+          prev[i + 1, k] = j
+  return cost, prev
+
+
+def dp_kernel():
+  global _DP_KERNEL, _max_accel_kernel, _segment_energy_dt, _run_dp_kernel
+  if _DP_KERNEL is None:
+    ensure_numba()
+    from numba import njit
+    _max_accel_kernel = njit(cache=True)(_max_accel_kernel)
+    _segment_energy_dt = njit(cache=True)(_segment_energy_dt)
+    _run_dp_kernel = njit(cache=True)(_run_dp_kernel)
+    _DP_KERNEL = _run_dp_kernel
+  return _DP_KERNEL
+
+
 def run_dp(distance_m: np.ndarray, grade: np.ndarray, caps: np.ndarray, grid: np.ndarray,
            start_i: int, end_i: int, end_speed: float, model: EnergyModel,
            lam: float) -> dict | None:
-  n = len(distance_m)
-  n_v = len(grid)
-  cost = np.full((n, n_v), np.inf)
-  prev = np.full((n, n_v), -1, dtype=int)
-  cost[0, start_i] = 0.0
-  for i in range(n - 1):
-    ds = float(distance_m[i + 1] - distance_m[i])
-    last = i + 1 == n - 1
-    reachable = np.flatnonzero(np.isfinite(cost[i]))
-    for j in reachable:
-      mask = feasible_mask(float(grid[j]), ds, float(caps[i + 1]), grid, last=last, end_speed=end_speed)
-      ks = np.flatnonzero(mask)
-      if ks.size == 0:
-        continue
-      energy, dt = model.segment_arrays(
-        np.full(ks.shape, grid[j]), grid[ks], ds, float(grade[i]),
-      )
-      cand = cost[i, j] + energy + lam * dt
-      better = cand < cost[i + 1, ks]
-      if np.any(better):
-        chosen = ks[better]
-        cost[i + 1, chosen] = cand[better]
-        prev[i + 1, chosen] = j
+  cost, prev = dp_kernel()(
+    np.asarray(distance_m, dtype=float),
+    np.asarray(grade, dtype=float),
+    np.asarray(caps, dtype=float),
+    np.asarray(grid, dtype=float),
+    int(start_i),
+    float(end_speed),
+    float(lam),
+    float(model.torque.mass_kg),
+    float(model.torque.g_mps2),
+    float(model.r_wheel_m),
+    float(model.torque.c_rr),
+    float(model.torque.c_aero),
+    float(model.loss.p_base_w),
+    float(model.loss.k_inv),
+    float(model.loss.p_aux_w),
+    float(model.gear_ratio),
+    A_CRUISE_MAX_BP_ARR,
+    A_CRUISE_MAX_VALS_ARR,
+    float(ACCEL_MIN),
+    float(SPEED_MIN_MPS),
+  )
   if np.isfinite(cost[-1, end_i]):
     end_choice = end_i
   else:
@@ -618,6 +711,7 @@ def run_route(sample_db: Path, bins_path: Path, route: str, summary_path: Path,
               config_path: Path = DEFAULT_CONFIG, cap_recorded_speed: bool | None = None,
               write_summary: bool = True) -> dict:
   ensure_scipy()
+  ensure_numba()
   route = normalize_route_id(route)
   ensure_route_data(route, sample_db, config_path)
   samples = load_route_samples(sample_db, route)

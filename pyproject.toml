@@ -61,6 +61,7 @@ testing = [
 tools = [
   "matplotlib",
   "scipy",
+  "numba",
 
   # LFS uploads (lfs.py pre-push)
   "hf-xet==1.7.0",
