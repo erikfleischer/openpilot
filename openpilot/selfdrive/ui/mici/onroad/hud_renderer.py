@@ -259,6 +259,7 @@ class HudRenderer(Widget):
       return None
     return self._autospeed.match_node(
       float(gps.latitude), float(gps.longitude), float(gps.altitude), float(gps.bearingDeg),
+      float(getattr(gps, "verticalAccuracy", 0.0) or 0.0),
     )
 
   @staticmethod

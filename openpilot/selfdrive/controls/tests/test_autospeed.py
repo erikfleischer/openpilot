@@ -94,6 +94,14 @@ class TestAutospeed(OpenpilotTestCase):
       self.assertIsNotNone(matched)
       self.assertEqual(matched.node_id, 1)
       self.assertIsNone(lookup.match_node(52.00000, 13.00000, 40.0, 90.0))
+      # 30 m above the node. A tight vertical fix still rejects it; a coarse one does not.
+      self.assertIsNone(lookup.match_node(52.00000, 13.00000, 70.0, 0.0))
+      self.assertIsNone(lookup.match_node(52.00000, 13.00000, 70.0, 0.0, vertical_accuracy_m=4.0))
+      relaxed = lookup.match_node(52.00000, 13.00000, 70.0, 0.0, vertical_accuracy_m=8.0)
+      self.assertIsNotNone(relaxed)
+      self.assertEqual(relaxed.node_id, 1)
+      self.assertIsNone(lookup.match_node(52.00000, 13.00000, 70.0, 90.0, vertical_accuracy_m=8.0))
+      self.assertIsNone(lookup.match_node(52.1, 13.1, 70.0, 0.0, vertical_accuracy_m=8.0))
 
       vector = lookup.cruise_vector(
         52.00000, 13.00000, 40.0, 0.0, 10.0, 30.0,

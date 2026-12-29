@@ -21,6 +21,9 @@ DEFAULT_BINS = AUTOSPEED_DIR / "autospeed_bins.sqlite"
 
 NODE_RADIUS_M = 8.0
 ALT_TOL_M = 12.0
+# A vertical accuracy coarser than this cannot separate road levels, so a fix
+# that already matches distance and bearing skips the altitude gate.
+VERTICAL_ACCURACY_SKIP_ALT_M = 6.0
 HEADING_TOL_DEG = 30.0
 METERS_PER_DEG = 111_320.0
 MAX_GPS_ACCURACY_M = 10.0
@@ -199,14 +202,20 @@ class AutospeedLookup:
       conn.close()
     self.loaded = bool(self.nodes)
 
-  def match_node(self, lat: float, lon: float, alt: float, bearing_deg: float) -> RoadNode | None:
+  def match_node(self, lat: float, lon: float, alt: float, bearing_deg: float,
+                  vertical_accuracy_m: float | None = None) -> RoadNode | None:
+    skip_altitude = (
+      vertical_accuracy_m is not None
+      and math.isfinite(vertical_accuracy_m)
+      and vertical_accuracy_m > VERTICAL_ACCURACY_SKIP_ALT_M
+    )
     best = None
     best_dist = NODE_RADIUS_M
     for node_i in self.index.nearby(lat, lon):
       node = self.nodes[node_i]
       if angle_diff_deg(bearing_deg, node.bearing_deg) > HEADING_TOL_DEG:
         continue
-      if abs(alt - node.alt) > ALT_TOL_M:
+      if not skip_altitude and abs(alt - node.alt) > ALT_TOL_M:
         continue
       _, _, dist = displacement_m(lat, lon, node.lat, node.lon)
       if dist <= best_dist:
@@ -256,12 +265,13 @@ class AutospeedLookup:
                     use_database_speed: bool = True,
                     use_database_curvature: bool = False,
                     use_osm_speed: bool = True,
-                    use_speed_rec: bool = True) -> CruiseVector | None:
+                    use_speed_rec: bool = True,
+                    vertical_accuracy_m: float | None = None) -> CruiseVector | None:
     if not self.loaded or (
       not use_database_speed and not use_database_curvature and not use_osm_speed and not use_speed_rec
     ):
       return None
-    node = self.match_node(lat, lon, alt, bearing_deg)
+    node = self.match_node(lat, lon, alt, bearing_deg, vertical_accuracy_m)
     if node is None:
       return None
 

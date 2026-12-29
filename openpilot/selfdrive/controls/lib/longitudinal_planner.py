@@ -249,6 +249,7 @@ class LongitudinalPlanner:
       use_database_curvature=use_database_curvature,
       use_osm_speed=use_osm_speed,
       use_speed_rec=use_speed_rec,
+      vertical_accuracy_m=float(getattr(gps, "verticalAccuracy", 0.0) or 0.0),
     )
     if vector is None:
       return v_cruise
