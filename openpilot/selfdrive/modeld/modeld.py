@@ -43,6 +43,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.lane_center import LaneCenterCorrection
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -350,6 +351,8 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper()
+  lane_center = LaneCenterCorrection()
+  lane_center_enabled = params.get_bool("LaneCenterCorrection")
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -385,6 +388,8 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
+    if sm.frame % 60 == 0:
+      lane_center_enabled = params.get_bool("LaneCenterCorrection")
     desire = DH.desire
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
@@ -457,6 +462,12 @@ def main(demo=False):
       if not sm['carControl'].latActive:
         prev_action.desiredCurvature = sm['controlsState'].curvature
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
+      # Lane change and turn desires already asked the model to leave this lane.
+      lane_center_active = (sm['carControl'].latActive and desire == log.Desire.none and
+                            DH.lane_change_state == log.LaneChangeState.off)
+      correction = lane_center.update(model_output, v_ego, lane_center_active,
+                                      action.desiredCurvature, enabled=lane_center_enabled)
+      action.desiredCurvature = float(action.desiredCurvature + correction)
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,

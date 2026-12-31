@@ -34,6 +34,11 @@ DESCRIPTIONS = {
   "AutospeedCurvatureLimit": tr_noop("Limit cruise speed using recorded road curvature from the autospeed database."),
   "AutospeedOsmSpeedLimit": tr_noop("Limit cruise speed using OpenStreetMap speed limits stored on the autospeed nodes."),
   "AutospeedSpeedRec": tr_noop("Limit cruise speed using the optimizer speed recommendation stored on the autospeed nodes."),
+  "LaneCenterCorrection": tr_noop(
+    "Nudge steering toward the lane center when the lane lines are clear. " +
+    "The driving model stays in charge. The nudge lets go for a lane change, a line that jumps, " +
+    "or when the model is going around something."
+  ),
 }
 
 
@@ -108,6 +113,12 @@ class TogglesLayout(Widget):
         lambda: tr("Speed Recommendation from Optimizer"),
         DESCRIPTIONS["AutospeedSpeedRec"],
         "speed_limit.png",
+        False,
+      ),
+      "LaneCenterCorrection": (
+        lambda: tr("Lane Center Correction"),
+        DESCRIPTIONS["LaneCenterCorrection"],
+        "chffr_wheel.png",
         False,
       ),
     }

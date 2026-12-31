@@ -34,6 +34,10 @@ class DrivingLayoutMici(NavScroller):
                                            description="Limit cruise speed using OpenStreetMap speed limits stored on the autospeed nodes.")
     autospeed_rec_toggle = BigParamControl("speed recommendation from optimizer", "AutospeedSpeedRec",
                                            description="Limit cruise speed using the optimizer speed recommendation stored on the autospeed nodes.")
+    lane_center_toggle = BigParamControl("lane center correction", "LaneCenterCorrection",
+                                         description="Nudge steering toward the lane center when the lane lines are clear.\n" +
+                                                     "The driving model stays in charge. The nudge lets go for a lane change, a line that jumps, " +
+                                                     "or when the model is going around something.")
     autospeed_speed_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedSpeedLimit"))
     autospeed_curvature_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedCurvatureLimit"))
     autospeed_osm_toggle.set_checked(bool_param_or_default(ui_state.params, "AutospeedOsmSpeedLimit"))
@@ -49,6 +53,7 @@ class DrivingLayoutMici(NavScroller):
       autospeed_curvature_toggle,
       autospeed_osm_toggle,
       autospeed_rec_toggle,
+      lane_center_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -62,6 +67,7 @@ class DrivingLayoutMici(NavScroller):
       ("AutospeedCurvatureLimit", autospeed_curvature_toggle),
       ("AutospeedOsmSpeedLimit", autospeed_osm_toggle),
       ("AutospeedSpeedRec", autospeed_rec_toggle),
+      ("LaneCenterCorrection", lane_center_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
