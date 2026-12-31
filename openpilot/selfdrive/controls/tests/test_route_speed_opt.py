@@ -324,6 +324,7 @@ class TestRouteSpeedOpt(OpenpilotTestCase):
       "curvature": np.array([0.0, kappa, 0.0]),
     }
     caps = speed_caps(path, None)
+    self.assertAlmostEqual(A_CURVE_MAX, 2.5)
     expected = float(speed_limit_from_curvature(kappa, A_CURVE_MAX))
     self.assertAlmostEqual(float(caps[1]), expected)
     self.assertGreater(float(caps[0]), expected)

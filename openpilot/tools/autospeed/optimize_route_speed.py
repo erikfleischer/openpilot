@@ -52,8 +52,10 @@ FILL_STEP_M = 4.0
 MIN_LAST_STEP_M = 1.0
 GRADE_HALF_WINDOW_M = 100.0
 RECORDED_SPEED_MIN_SAMPLES = 5
-# Same standard-personality curvature limit as long_mpc, without importing the solver.
-A_CURVE_MAX = 2.25
+# Aggressive-personality curvature limit from long_mpc, without importing the solver.
+# Using the highest on-device limit keeps stored recommendations from blocking
+# the aggressive setting on curves.
+A_CURVE_MAX = 2.5
 KAPPA_EPS = 1e-6
 # Same cruise accel table as longitudinal_planner.get_max_accel.
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
